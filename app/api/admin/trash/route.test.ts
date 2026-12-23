@@ -27,7 +27,7 @@ import {
   Report,
   Submission,
 } from "@/lib/models";
-import { PURGING_SENTINEL, SUBMISSION_UPLOAD_DIR } from "@/lib/courseTrash";
+import { MIN_PURGE_AGE_MS, PURGING_SENTINEL, SUBMISSION_UPLOAD_DIR } from "@/lib/courseTrash";
 import { GET, PATCH, DELETE } from "./route";
 
 const createdDirs: string[] = [];
@@ -147,7 +147,10 @@ describe("Admin trash API (/api/admin/trash)", () => {
     const { token: adminToken } = await createTestUser({ role: "admin" });
 
     const { course } = await createTestCourse(teacher._id, { title: "To Hard Delete" });
-    await Course.updateOne({ _id: course._id }, { $set: { deletedAt: new Date() } });
+    await Course.updateOne(
+      { _id: course._id },
+      { $set: { deletedAt: new Date(Date.now() - MIN_PURGE_AGE_MS - 60_000) } }
+    );
     const { module: mod } = await createTestModule(course._id);
     const lesson = await Lesson.create({
       title: "L1",
@@ -237,5 +240,38 @@ describe("Admin trash API (/api/admin/trash)", () => {
     // Audit & billing/generation logs preserved
     expect(await AuditLog.findById(audit._id)).not.toBeNull();
     expect(await AIGenerationLog.findById(genLog._id)).not.toBeNull();
+  });
+
+  it("returns 409 with retry time when purging a course deleted less than 15 minutes ago, but allows immediate retry for sentinel", async () => {
+    const { user: teacher } = await createTestUser();
+    const { token: adminToken } = await createTestUser({ role: "admin" });
+
+    const deletedAt = new Date(Date.now() - 2 * 60 * 1000); // 2 minutes ago
+    const { course: recent } = await createTestCourse(teacher._id, { title: "Recently Deleted" });
+    await Course.updateOne({ _id: recent._id }, { $set: { deletedAt } });
+
+    const res = await DELETE(
+      buildDeleteWithBody(adminToken, { courseId: recent._id.toString() })
+    );
+    const { status, data } = await parseResponse<{ error: string; retryAfter: string }>(res);
+    expect(status).toBe(409);
+    expect(data.error).toMatch(/too recently/i);
+    expect(data.retryAfter).toBe(new Date(deletedAt.getTime() + MIN_PURGE_AGE_MS).toISOString());
+    expect(Number(res.headers.get("Retry-After"))).toBeGreaterThan(0);
+    expect(
+      await Course.findOne({ _id: recent._id }, null, { includeSoftDeleted: true })
+    ).not.toBeNull();
+
+    // Sentinel course (from an interrupted purge) is immediately retryable
+    const { course: interrupted } = await createTestCourse(teacher._id, { title: "Interrupted Purge" });
+    await Course.updateOne({ _id: interrupted._id }, { $set: { deletedAt: PURGING_SENTINEL } });
+
+    const retryRes = await DELETE(
+      buildDeleteWithBody(adminToken, { courseId: interrupted._id.toString() })
+    );
+    expect(retryRes.status).toBe(200);
+    expect(
+      await Course.findOne({ _id: interrupted._id }, null, { includeSoftDeleted: true })
+    ).toBeNull();
   });
 });

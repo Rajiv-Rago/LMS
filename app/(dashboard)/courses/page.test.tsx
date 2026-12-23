@@ -235,3 +235,132 @@ it("shows purge date in Trash and retention days in delete confirmation only whe
   expect(await screen.findByText("Expiring Course")).toBeInTheDocument();
   expect(screen.getByText(/Deletes permanently after/i)).toBeInTheDocument();
 });
+
+it("keeps loaded courses visible on trash fetch failure, shows a retryable error, and uses neutral delete wording while retention is unknown", async () => {
+  mockConfirm.mockResolvedValue(false);
+  let trashShouldFail = true;
+
+  global.fetch = jest.fn((url: string | URL | Request) => {
+    const href = String(url);
+    if (href === "/api/auth/me") {
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({ user: { id: "owner-1", role: "user" } }),
+      } as Response);
+    }
+    if (href.startsWith("/api/courses/trash")) {
+      if (trashShouldFail) {
+        return Promise.reject(new Error("network down"));
+      }
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          courses: [
+            {
+              _id: "trashed-3",
+              title: "Recovered After Retry",
+              deletedAt: "2026-06-01T00:00:00.000Z",
+            },
+          ],
+          autoPurgeEnabled: false,
+          retentionDays: 30,
+        }),
+      } as Response);
+    }
+    return Promise.resolve({
+      ok: true,
+      json: async () => ({
+        courses: [
+          {
+            _id: "owned-1",
+            title: "Still Visible Course",
+            description: "Loaded independently of trash",
+            instructor: { _id: "owner-1", name: "Owner" },
+            enrolledCount: 2,
+            isEnrolled: false,
+            isPublished: true,
+            owner: "owner-1",
+          },
+        ],
+      }),
+    } as Response);
+  }) as typeof fetch;
+
+  render(<CoursesPage />);
+
+  // Loaded course renders despite /api/courses/trash rejecting
+  expect(await screen.findByText("Still Visible Course")).toBeInTheDocument();
+
+  // Delete confirmation uses neutral wording while retention is unknown
+  fireEvent.click(screen.getByRole("button", { name: "Course actions" }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+
+  await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1));
+  const confirmMessage: string = mockConfirm.mock.calls[0][0].message;
+  expect(confirmMessage).toMatch(/while it remains in Trash/i);
+  expect(confirmMessage).not.toMatch(/cannot be undone/i);
+  expect(confirmMessage).not.toMatch(/30 days|permanently deleted/i);
+
+  // Opening Trash shows a retryable error instead of "Trash is empty."
+  fireEvent.click(screen.getByRole("button", { name: /Trash/i }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(/Unable to load trash/i);
+  expect(screen.queryByText("Trash is empty.")).not.toBeInTheDocument();
+
+  // Retrying succeeds and renders trashed courses
+  trashShouldFail = false;
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByText("Recovered After Retry")).toBeInTheDocument();
+});
+
+it("displays the server error clearly when restore is blocked by the course limit", async () => {
+  const limitError =
+    "You've reached the maximum of 5 courses. Delete another course before restoring this one.";
+
+  global.fetch = jest.fn((url: string | URL | Request, init?: RequestInit) => {
+    const href = String(url);
+    const method = init?.method ?? "GET";
+
+    if (href === "/api/auth/me") {
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({ user: { id: "owner-1", role: "user" } }),
+      } as Response);
+    }
+    if (href.startsWith("/api/courses/trash") && method === "PATCH") {
+      return Promise.resolve({
+        ok: false,
+        status: 409,
+        json: async () => ({ error: limitError }),
+      } as Response);
+    }
+    if (href.startsWith("/api/courses/trash")) {
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          courses: [
+            {
+              _id: "trashed-limit",
+              title: "Blocked Restore Course",
+              deletedAt: "2026-06-01T00:00:00.000Z",
+            },
+          ],
+          autoPurgeEnabled: false,
+          retentionDays: 30,
+        }),
+      } as Response);
+    }
+    return Promise.resolve({
+      ok: true,
+      json: async () => ({ courses: [] }),
+    } as Response);
+  }) as typeof fetch;
+
+  render(<CoursesPage />);
+
+  fireEvent.click(await screen.findByRole("button", { name: /Trash \(1\)/i }));
+  expect(await screen.findByText("Blocked Restore Course")).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+  await waitFor(() => expect(mockToastError).toHaveBeenCalledWith(limitError));
+  expect(await screen.findByRole("alert")).toHaveTextContent(limitError);
+});

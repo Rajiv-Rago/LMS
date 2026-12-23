@@ -15,7 +15,36 @@ import { Course, Lesson, Module } from "@/lib/models";
 import { GET as trashGET, PATCH as trashPATCH } from "./route";
 import { DELETE as courseDELETE } from "@/app/api/courses/[id]/route";
 import { DELETE as syllabusDELETE } from "@/app/api/courses/ai/[courseId]/syllabus/route";
+import { POST as generatePOST } from "@/app/api/courses/generate/route";
+import { GET as myCoursesGET } from "@/app/api/courses/ai/my-courses/route";
 import { PURGING_SENTINEL } from "@/lib/courseTrash";
+
+jest.mock("@/lib/queue", () => ({
+  enqueueJob: jest.fn().mockResolvedValue("mock-job-id"),
+}));
+
+jest.mock("@/lib/ai/rateLimit", () => ({
+  enforceAIRateLimit: jest.fn().mockResolvedValue({
+    blocked: false,
+    result: {
+      allowed: true,
+      limit: 10,
+      used: 1,
+      remaining: 9,
+      cost: 1,
+      resetAt: new Date().toISOString(),
+    },
+  }),
+  addRateLimitHeaders: jest.fn(),
+}));
+
+jest.mock("@/lib/ai/utils/providerResolver", () => ({
+  resolveProvider: jest.fn().mockReturnValue({
+    provider: "openai",
+    apiKey: "test-key",
+    model: "gpt-4o-mini",
+  }),
+}));
 
 const originalEnv = { ...process.env };
 
@@ -329,6 +358,107 @@ describe("Course soft delete & user trash routes", () => {
         })
       );
       expect(purgingRes.status).toBe(404);
+    });
+
+    it("excludes deleted AI courses from generation/my-courses counts and prevents delete-generate-restore from exceeding the limit", async () => {
+      const { user, token } = await createTestUser({ role: "user" });
+      const { token: adminToken } = await createTestUser({ role: "admin" });
+
+      const ownedCourses = [];
+      for (let i = 0; i < 5; i++) {
+        const { course } = await createTestCourse(user._id, {
+          owner: user._id,
+          title: `AI Course ${i + 1}`,
+        });
+        ownedCourses.push(course);
+      }
+
+      // At 5 active courses, generation is blocked
+      const blockedGen = await generatePOST(
+        buildRequest("POST", "/api/courses/generate", {
+          token,
+          body: { topic: "New Topic", skillLevel: "beginner" },
+        })
+      );
+      expect(blockedGen.status).toBe(429);
+
+      // Soft-delete 1 course -> deleted course no longer counts in generate or my-courses total
+      const delRes = await syllabusDELETE(
+        buildRequest("DELETE", `/api/courses/ai/${ownedCourses[0]._id}/syllabus`, {
+          token,
+        }),
+        { params: Promise.resolve({ courseId: ownedCourses[0]._id.toString() }) }
+      );
+      expect(delRes.status).toBe(200);
+
+      const myCoursesRes = await parseResponse<{
+        courses: unknown[];
+        pagination: { total: number };
+      }>(await myCoursesGET(buildRequest("GET", "/api/courses/ai/my-courses", { token })));
+      expect(myCoursesRes.status).toBe(200);
+      expect(myCoursesRes.data.courses).toHaveLength(4);
+      expect(myCoursesRes.data.pagination.total).toBe(4);
+
+      // Generation is now allowed again (only 4 active owned courses)
+      const allowedGen = await generatePOST(
+        buildRequest("POST", "/api/courses/generate", {
+          token,
+          body: { topic: "Replacement Topic", skillLevel: "beginner" },
+        })
+      );
+      expect(allowedGen.status).toBe(202);
+
+      // Suppose the 5th replacement course is created -> restoring the deleted 1st course is blocked for non-admin
+      const { course: replacement } = await createTestCourse(user._id, {
+        owner: user._id,
+        title: "Replacement Course",
+      });
+      const blockedRestore = await parseResponse<{ error: string }>(
+        await trashPATCH(
+          buildRequest("PATCH", "/api/courses/trash", {
+            token,
+            searchParams: { id: ownedCourses[0]._id.toString() },
+          })
+        )
+      );
+      expect(blockedRestore.status).toBe(409);
+      expect(blockedRestore.data.error).toMatch(/maximum of 5 courses/i);
+      expect(await Course.findById(ownedCourses[0]._id)).toBeNull();
+
+      // Restoring an instructor-only course (no `owner`) is NOT blocked by the owned-course limit
+      const { course: instructorOnly } = await createTestCourse(user._id, {
+        title: "Instructor Only Course",
+      });
+      await Course.updateOne(
+        { _id: instructorOnly._id },
+        { $set: { deletedAt: new Date() } }
+      );
+      const nonOwnedRestore = await trashPATCH(
+        buildRequest("PATCH", "/api/courses/trash", {
+          token,
+          searchParams: { id: instructorOnly._id.toString() },
+        })
+      );
+      expect(nonOwnedRestore.status).toBe(200);
+
+      // Deleting one active owned course frees a slot so non-admin restore succeeds
+      await Course.updateOne({ _id: replacement._id }, { $set: { deletedAt: new Date() } });
+      const okRestore = await trashPATCH(
+        buildRequest("PATCH", "/api/courses/trash", {
+          token,
+          searchParams: { id: ownedCourses[0]._id.toString() },
+        })
+      );
+      expect(okRestore.status).toBe(200);
+
+      // Admin restore bypasses the non-admin limit
+      const adminRestore = await trashPATCH(
+        buildRequest("PATCH", "/api/courses/trash", {
+          token: adminToken,
+          searchParams: { id: replacement._id.toString() },
+        })
+      );
+      expect(adminRestore.status).toBe(200);
     });
   });
 });

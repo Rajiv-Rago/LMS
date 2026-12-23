@@ -30,9 +30,11 @@ import {
   Submission,
 } from "@/lib/models";
 import {
+  checkOwnedCourseLimit,
   getPurgeDate,
   getRetentionCutoff,
   isAutoPurgeEnabled,
+  MIN_PURGE_AGE_MS,
   parseCourseTrashDays,
   purgeCourse,
   purgeExpiredCourses,
@@ -212,6 +214,28 @@ describe("purgeCourse completeness, idempotency, interruption & concurrency", ()
       message: "Meta",
       metadata: { courseId: course._id.toString() },
     });
+    const upperCourseId = course._id.toString().toUpperCase();
+    const courseNotifUpperLink = await Notification.create({
+      userId: ownerId,
+      type: "course.enrolled",
+      title: "Uppercase link",
+      message: "Upper link",
+      link: `/courses/${upperCourseId}`,
+    });
+    const courseNotifUpperChildLink = await Notification.create({
+      userId: studentId,
+      type: "assignment.graded",
+      title: "Uppercase child link",
+      message: "Upper child",
+      link: `/courses/${upperCourseId}/assignments/${activeAssignment._id}`,
+    });
+    const courseNotifUpperMeta = await Notification.create({
+      userId: ownerId,
+      type: "course.custom",
+      title: "Uppercase meta",
+      message: "Upper meta",
+      metadata: { courseId: upperCourseId },
+    });
 
     // Preserved audit/billing/operational records
     const auditLog = await AuditLog.create({
@@ -261,6 +285,9 @@ describe("purgeCourse completeness, idempotency, interruption & concurrency", ()
       courseNotifRoot,
       courseNotifChild,
       courseNotifMeta,
+      courseNotifUpperLink,
+      courseNotifUpperChildLink,
+      courseNotifUpperMeta,
       auditLog,
       genLog,
       aiUsage,
@@ -308,6 +335,9 @@ describe("purgeCourse completeness, idempotency, interruption & concurrency", ()
             target.courseNotifRoot._id,
             target.courseNotifChild._id,
             target.courseNotifMeta._id,
+            target.courseNotifUpperLink._id,
+            target.courseNotifUpperChildLink._id,
+            target.courseNotifUpperMeta._id,
           ],
         },
       })
@@ -442,6 +472,114 @@ describe("purgeCourse completeness, idempotency, interruption & concurrency", ()
     expect(
       await Course.findOne({ _id: target.course._id }, null, { includeSoftDeleted: true })
     ).toBeNull();
+  });
+
+  it("enforces the exact 15-minute minimum purge age while allowing immediate sentinel retry", async () => {
+    const { user: owner } = await createTestUser();
+    const { user: student } = await createTestUser();
+    const deletedAt = new Date("2026-06-15T12:00:00.000Z");
+    const target = await seedFullCourse(owner._id, student._id, "MinAge", deletedAt);
+
+    // 1 ms before the 15-minute boundary -> blocked with too_recent and retryAfter
+    const justBefore = new Date(deletedAt.getTime() + MIN_PURGE_AGE_MS - 1);
+    const blocked = await purgeCourse(target.course._id, { now: justBefore });
+    expect(blocked).toEqual({
+      purged: false,
+      reason: "too_recent",
+      retryAfter: new Date(deletedAt.getTime() + MIN_PURGE_AGE_MS),
+    });
+    expect(
+      await Course.findOne({ _id: target.course._id }, null, { includeSoftDeleted: true })
+    ).not.toBeNull();
+    expect(await pathExists(target.activeFile.filePath)).toBe(true);
+
+    // Exact 15-minute boundary -> claimed and purged
+    const exactBoundary = new Date(deletedAt.getTime() + MIN_PURGE_AGE_MS);
+    const allowed = await purgeCourse(target.course._id, { now: exactBoundary });
+    expect(allowed).toEqual({ purged: true });
+    expect(
+      await Course.findOne({ _id: target.course._id }, null, { includeSoftDeleted: true })
+    ).toBeNull();
+    expect(await pathExists(target.activeFile.dir)).toBe(false);
+
+    // Course already carrying PURGING_SENTINEL is retryable immediately at any `now`
+    const sentinelTarget = await seedFullCourse(owner._id, student._id, "SentinelRetry", PURGING_SENTINEL);
+    const sentinelRes = await purgeCourse(sentinelTarget.course._id, { now: deletedAt });
+    expect(sentinelRes).toEqual({ purged: true });
+    expect(
+      await Course.findOne({ _id: sentinelTarget.course._id }, null, { includeSoftDeleted: true })
+    ).toBeNull();
+  });
+
+  it("captures an in-flight upload write arriving before the 15-minute claim window opens", async () => {
+    const { user: owner } = await createTestUser();
+    const { user: student } = await createTestUser();
+    const { user: lateStudent } = await createTestUser();
+    const deletedAt = new Date("2026-06-15T12:00:00.000Z");
+    const target = await seedFullCourse(owner._id, student._id, "InFlightUpload", deletedAt);
+
+    // Simulate an already-authorised upload finishing 1 minute after soft-delete
+    const lateSubmission = await Submission.create({
+      assignment: target.activeAssignment._id,
+      student: lateStudent._id,
+      status: "submitted",
+    });
+    const lateFile = await createSubmissionFile(
+      lateSubmission._id.toHexString(),
+      "late-upload.pdf"
+    );
+
+    // Attempted purge 2 minutes after delete is rejected before touching anything
+    const earlyPurge = await purgeCourse(target.course._id, {
+      now: new Date(deletedAt.getTime() + 2 * 60 * 1000),
+    });
+    expect(earlyPurge.purged).toBe(false);
+    expect(earlyPurge.reason).toBe("too_recent");
+    expect(await pathExists(lateFile.filePath)).toBe(true);
+
+    // Once the 15-minute window elapses, purge removes both initial and late-arriving files/records
+    const delayedPurge = await purgeCourse(target.course._id, {
+      now: new Date(deletedAt.getTime() + MIN_PURGE_AGE_MS),
+    });
+    expect(delayedPurge).toEqual({ purged: true });
+    expect(await Submission.countDocuments({ assignment: target.activeAssignment._id })).toBe(0);
+    expect(await pathExists(target.activeFile.dir)).toBe(false);
+    expect(await pathExists(lateFile.dir)).toBe(false);
+  });
+});
+
+describe("checkOwnedCourseLimit", () => {
+  it("counts only active (deletedAt: null) owned courses for free users and allows unlimited tiers", async () => {
+    const { user } = await createTestUser();
+    for (let i = 0; i < 4; i++) {
+      await createTestCourse(user._id, { owner: user._id, title: `Active ${i}` });
+    }
+    const { course: deleted } = await createTestCourse(user._id, {
+      owner: user._id,
+      title: "Deleted 5th",
+    });
+    await Course.updateOne({ _id: deleted._id }, { $set: { deletedAt: new Date() } });
+
+    // Soft-deleted course does NOT count toward the 5-course limit
+    expect(await checkOwnedCourseLimit(user._id, "free", "generate")).toMatchObject({
+      allowed: true,
+      currentCount: 4,
+      limit: 5,
+    });
+
+    // Adding a 5th active course reaches the limit
+    await createTestCourse(user._id, { owner: user._id, title: "Active 5th" });
+    const blockedGen = await checkOwnedCourseLimit(user._id, "free", "generate");
+    expect(blockedGen.allowed).toBe(false);
+    expect(blockedGen.error).toMatch(/maximum of 5 generated courses/i);
+
+    const blockedRestore = await checkOwnedCourseLimit(user._id, "free", "restore");
+    expect(blockedRestore.allowed).toBe(false);
+    expect(blockedRestore.error).toMatch(/maximum of 5 courses/i);
+
+    // Plus and admin tiers are unrestricted
+    expect((await checkOwnedCourseLimit(user._id, "plus", "restore")).allowed).toBe(true);
+    expect((await checkOwnedCourseLimit(user._id, "admin", "restore")).allowed).toBe(true);
   });
 });
 

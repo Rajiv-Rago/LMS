@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { dbConnect } from "@/lib/db";
-import { Course } from "@/lib/models";
+import { Course, User } from "@/lib/models";
 import { authenticate, requireCsrf } from "@/lib/auth";
 import { getCoursePermissions } from "@/lib/auth/coursePermissions";
+import type { SubscriptionTier } from "@/lib/auth/types";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import { captureException } from "@/lib/logger";
 import {
+  checkOwnedCourseLimit,
   getPurgeDate,
   getRestorableAfterDate,
   isAutoPurgeEnabled,
@@ -122,6 +124,38 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
+    // Non-admins restoring a course that counts toward the owned-course limit
+    // must stay within the same limit enforced by course generation.
+    let enforcedLimit: number | null = null;
+    if (user.role !== "admin" && course.owner) {
+      let ownerTier: SubscriptionTier = user.subscriptionTier;
+      if (course.owner.toString() !== user.userId) {
+        const ownerDoc = await User.findById(course.owner)
+          .select("role subscriptionTier")
+          .lean();
+        ownerTier =
+          ownerDoc?.role === "admin"
+            ? "admin"
+            : ownerDoc?.subscriptionTier ?? "free";
+      }
+
+      const limitCheck = await checkOwnedCourseLimit(
+        course.owner,
+        ownerTier,
+        "restore"
+      );
+      if (!limitCheck.allowed) {
+        return NextResponse.json(
+          { error: limitCheck.error },
+          { status: 409 }
+        );
+      }
+      if (Number.isFinite(limitCheck.limit)) {
+        enforcedLimit = limitCheck.limit;
+      }
+    }
+
+    const previousDeletedAt = course.deletedAt;
     const restored = await restoreTrashedCourse(courseId, {
       respectRetention: true,
     });
@@ -131,6 +165,25 @@ export async function PATCH(request: NextRequest) {
         { error: "Course is no longer available to restore" },
         { status: 404 }
       );
+    }
+
+    if (enforcedLimit !== null && course.owner) {
+      const activeCount = await Course.countDocuments({
+        owner: course.owner,
+        deletedAt: null,
+      });
+      if (activeCount > enforcedLimit) {
+        await Course.updateOne(
+          { _id: course._id, deletedAt: null },
+          { $set: { deletedAt: previousDeletedAt } }
+        );
+        return NextResponse.json(
+          {
+            error: `You've reached the maximum of ${enforcedLimit} courses. Delete another course before restoring this one.`,
+          },
+          { status: 409 }
+        );
+      }
     }
 
     return NextResponse.json({

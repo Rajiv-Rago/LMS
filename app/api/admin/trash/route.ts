@@ -136,6 +136,25 @@ export async function DELETE(request: NextRequest) {
 
     const result = await purgeCourse(courseId);
     if (!result.purged) {
+      if (result.reason === "too_recent" && result.retryAfter) {
+        const retryAfterIso = result.retryAfter.toISOString();
+        const retryAfterSeconds = Math.max(
+          1,
+          Math.ceil((result.retryAfter.getTime() - Date.now()) / 1000)
+        );
+        return NextResponse.json(
+          {
+            error: `Course was deleted too recently to purge safely while in-flight requests may still be finishing. Retry after ${retryAfterIso}.`,
+            retryAfter: retryAfterIso,
+          },
+          {
+            status: 409,
+            headers: {
+              "Retry-After": String(retryAfterSeconds),
+            },
+          }
+        );
+      }
       return NextResponse.json({ error: "Course not found" }, { status: 404 });
     }
 

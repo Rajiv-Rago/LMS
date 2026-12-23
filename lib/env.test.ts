@@ -160,11 +160,14 @@ describe("course trash environment settings", () => {
 });
 
 describe("configuration templates and container build", () => {
-  it("documents COURSE_TRASH_DAYS and opt-in COURSE_TRASH_AUTO_PURGE in .env.example", () => {
+  it("documents COURSE_TRASH_DAYS and opt-in COURSE_TRASH_AUTO_PURGE with serverless and retroactive warnings in .env.example", () => {
     const example = readFileSync(resolve(process.cwd(), ".env.example"), "utf8");
 
     expect(example).toMatch(/^COURSE_TRASH_DAYS=30\s*$/m);
     expect(example).toMatch(/^COURSE_TRASH_AUTO_PURGE=false\s*$/m);
+    expect(example).toMatch(/in-process timer/i);
+    expect(example).toMatch(/not reliable on serverless/i);
+    expect(example).toMatch(/deleted earlier/i);
   });
 
   it("leaves AUTH_SECRET blank in .env.example with a generation command comment", () => {

@@ -126,13 +126,12 @@ const userSchema = new mongoose.Schema<IUser, UserModel, IUserMethods>(
   }
 );
 
-userSchema.pre("save", async function (next) {
-  if (!this.password || !this.isModified("password")) return next();
+userSchema.pre("save", async function () {
+  if (!this.password || !this.isModified("password")) return;
 
   const salt = await bcrypt.genSalt(12);
   const hashedPassword = await bcrypt.hash(this.password, salt);
   this.password = hashedPassword;
-  next();
 });
 
 userSchema.methods.comparePassword = async function (
@@ -146,11 +145,10 @@ userSchema.methods.isLocked = function (): boolean {
   return !!(this.lockUntil && this.lockUntil > new Date());
 };
 
-userSchema.pre(/^find/, function (this: mongoose.Query<unknown, IUser>, next) {
+userSchema.pre(/^find/, function (this: mongoose.Query<unknown, IUser>) {
   if (!this.getOptions().includeSoftDeleted) {
     this.where({ deletedAt: null });
   }
-  next();
 });
 
 userSchema.index({ deletedAt: 1 });

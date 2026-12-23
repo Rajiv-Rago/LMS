@@ -100,11 +100,13 @@ export async function withTransaction<T>(
       // Abort may fail if transaction wasn't started (e.g., no replica set)
     }
 
-    // If transactions aren't supported (standalone), retry without session
+    // If transactions aren't supported (standalone), retry without session.
+    // MongoDB driver 7 reports this as a "retryable writes" error.
     const message = error instanceof Error ? error.message : "";
     if (
       message.includes("Transaction numbers") ||
-      message.includes("replica set")
+      message.includes("replica set") ||
+      message.includes("does not support retryable writes")
     ) {
       return fn(undefined as unknown as ClientSession);
     }

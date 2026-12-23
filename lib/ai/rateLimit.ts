@@ -74,7 +74,7 @@ export async function checkAIRateLimit(
   const result = await AIUsage.findOneAndUpdate(
     { user: userId, category, dateKey, count: { $lte: limit - cost } },
     { $inc: { count: cost } },
-    { new: true }
+    { returnDocument: "after" }
   );
 
   if (!result) {
@@ -118,7 +118,8 @@ export async function refundAIRateLimit(
   const targetDateKey = dateKey ?? getDateKey();
   await AIUsage.updateOne(
     { user: userId, category, dateKey: targetDateKey },
-    [{ $set: { count: { $max: [0, { $subtract: ["$count", cost] }] } } }]
+    [{ $set: { count: { $max: [0, { $subtract: ["$count", cost] }] } } }],
+    { updatePipeline: true }
   );
 }
 

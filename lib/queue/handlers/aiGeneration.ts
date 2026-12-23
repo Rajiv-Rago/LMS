@@ -571,7 +571,7 @@ registerHandler(
           generationReservationId: effectiveReservationId,
         },
         { $set: updateSet },
-        { new: true }
+        { returnDocument: "after" }
       );
 
       if (!claimed) {
@@ -605,7 +605,7 @@ registerHandler(
             },
           },
         },
-        { new: true }
+        { returnDocument: "after" }
       );
 
       if (!claimed) {
@@ -696,7 +696,7 @@ registerHandler(
         const wasCompleted = wasLessonPreviouslyCompleted(previousLesson);
         const claimFilter = {
           _id: lesson._id,
-          generationStatus: "generating",
+          generationStatus: "generating" as const,
           updatedAt: claimTimestamp,
         };
         const config = {
@@ -1008,7 +1008,7 @@ registerHandler(
     const shouldPreserveStatus = wasCompleted || wasAuthored;
     const claimFilter = {
       _id: lessonId,
-      generationStatus: "generating",
+      generationStatus: "generating" as const,
       updatedAt: claimTimestamp,
     };
     const config = {

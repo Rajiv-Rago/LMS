@@ -33,7 +33,7 @@ export const PATCH = requireRole("admin")(async (request, { params }, user) => {
     const course = await Course.findByIdAndUpdate(
       id,
       { moderationRemovedAt: removed ? new Date() : null },
-      { new: true }
+      { returnDocument: "after" }
     );
     if (!course) {
       return NextResponse.json({ error: "Course not found" }, { status: 404 });

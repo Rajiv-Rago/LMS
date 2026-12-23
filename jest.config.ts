@@ -42,8 +42,10 @@ const customJestConfig = {
 const resolveJestConfig = createJestConfig(customJestConfig);
 async function jestConfig() {
   const config = await resolveJestConfig();
+  // mongodb is transformed because driver 7 loads "os" with a dynamic import(),
+  // which Jest's VM cannot run unless it is compiled to require().
   config.transformIgnorePatterns = [
-    "/node_modules/(?!(react-markdown|estree-[^/]+|remark-[^/]+|rehype-[^/]+|mdast-[^/]+|hast-[^/]+|unist-[^/]+|micromark[^/]*|unified|vfile[^/]*|bail|trough|zwitch|devlop|is-plain-obj|extend|property-information|space-separated-tokens|comma-separated-tokens|decode-named-character-reference|character-entities[^/]*|html-url-attributes|inline-style-parser|style-to-[^/]+|trim-lines|longest-streak|markdown-table|ccount|escape-string-regexp|stringify-entities)/)",
+    "/node_modules/(?!(react-markdown|estree-[^/]+|remark-[^/]+|rehype-[^/]+|mdast-[^/]+|hast-[^/]+|unist-[^/]+|micromark[^/]*|unified|vfile[^/]*|bail|trough|zwitch|devlop|is-plain-obj|extend|property-information|space-separated-tokens|comma-separated-tokens|decode-named-character-reference|character-entities[^/]*|html-url-attributes|inline-style-parser|style-to-[^/]+|trim-lines|longest-streak|markdown-table|ccount|escape-string-regexp|stringify-entities|mongodb)/)",
     "^.+\\.module\\.(css|sass|scss)$",
   ];
   return config;

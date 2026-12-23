@@ -205,7 +205,7 @@ export async function POST(
     // A late/disconnected request must never overwrite a newer retry or edit.
     const claimFilter = {
       _id: lessonId,
-      generationStatus: "generating",
+      generationStatus: "generating" as const,
       updatedAt: claimTimestamp,
     };
     const releaseClaim = async () => {

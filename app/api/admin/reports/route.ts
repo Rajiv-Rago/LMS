@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { dbConnect } from "@/lib/db";
 import { Report } from "@/lib/models";
+import type { ReportStatus } from "@/lib/models/Report";
 import { requireRole } from "@/lib/auth/middleware";
 import { parsePagination, paginationMeta } from "@/lib/utils/pagination";
 import { captureException } from "@/lib/logger";
@@ -13,7 +14,7 @@ export const GET = requireRole("admin")(async (request) => {
 
     await dbConnect();
 
-    const query = { status };
+    const query = { status: status as ReportStatus };
     const total = await Report.countDocuments(query);
     const reports = await Report.find(query)
       .populate("course", "title accessLevel moderationRemovedAt")

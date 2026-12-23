@@ -1,5 +1,3 @@
-import { rm } from "node:fs/promises";
-import path from "node:path";
 import mongoose from "mongoose";
 import {
   AIChatSession,
@@ -17,6 +15,7 @@ import type { ICourse } from "@/lib/models/Course";
 import type { SubscriptionTier } from "@/lib/auth/types";
 import * as cache from "@/lib/cache";
 import { captureException } from "@/lib/logger";
+import { deleteSubmissionFiles } from "@/lib/submissionFiles";
 
 const MS_PER_DAY = 86_400_000;
 const OBJECT_ID_PATTERN = /^[0-9a-fA-F]{24}$/;
@@ -51,13 +50,6 @@ export const MAX_OWNED_COURSES: Record<SubscriptionTier, number> = {
  * matches `PURGING_SENTINEL` and completes the remaining cleanup immediately.
  */
 export const PURGING_SENTINEL = new Date(0);
-
-export const SUBMISSION_UPLOAD_DIR = path.join(
-  process.cwd(),
-  "data",
-  "uploads",
-  "submissions"
-);
 
 // Single-flight map to serialize concurrent purge attempts in the same process.
 const inFlightPurges = new Map<string, Promise<PurgeCourseResult>>();
@@ -216,23 +208,6 @@ export async function restoreTrashedCourse(
   return restored;
 }
 
-function resolveSafeSubmissionDir(submissionId: string): string | null {
-  if (!OBJECT_ID_PATTERN.test(submissionId)) {
-    return null;
-  }
-  const baseDir = path.resolve(SUBMISSION_UPLOAD_DIR);
-  const targetDir = path.resolve(baseDir, submissionId);
-  const relative = path.relative(baseDir, targetDir);
-  if (
-    relative.startsWith("..") ||
-    path.isAbsolute(relative) ||
-    relative !== submissionId
-  ) {
-    return null;
-  }
-  return targetDir;
-}
-
 export interface PurgeCourseOptions {
   /**
    * When set (used by automatic retention purging), only courses whose
@@ -328,12 +303,8 @@ async function runPurgeCourse(
       { includeSoftDeleted: true }
     ).lean();
 
-    for (const sub of submissionDocs) {
-      const targetDir = resolveSafeSubmissionDir(sub._id.toString());
-      if (targetDir) {
-        await rm(targetDir, { recursive: true, force: true });
-      }
-    }
+    // Throws if any file could not be deleted, keeping the records for a retry
+    await deleteSubmissionFiles(submissionDocs.map((sub) => sub._id));
 
     await Submission.deleteMany({ assignment: { $in: assignmentIds } });
   }
@@ -380,7 +351,7 @@ async function runPurgeCourse(
 
 /**
  * Permanently purges a soft-deleted course, all of its child documents, and
- * all submission files under `data/uploads/submissions`.
+ * all stored submission files (through `lib/storage`).
  *
  * Shared between admin permanent delete and automatic retention purging.
  * Safe to invoke twice (idempotent), safe if interrupted and retried, safe

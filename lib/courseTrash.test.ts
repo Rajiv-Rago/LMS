@@ -40,8 +40,10 @@ import {
   purgeExpiredCourses,
   PURGING_SENTINEL,
   restoreTrashedCourse,
-  SUBMISSION_UPLOAD_DIR,
 } from "./courseTrash";
+import { getStorage } from "@/lib/storage";
+
+const SUBMISSION_UPLOAD_DIR = path.join(process.cwd(), "data", "uploads", "submissions");
 
 const createdDirs: string[] = [];
 const originalEnv = { ...process.env };
@@ -108,6 +110,24 @@ describe("courseTrash retention helpers", () => {
     expect(isAutoPurgeEnabled("1")).toBe(false);
     expect(isAutoPurgeEnabled("true")).toBe(true);
   });
+});
+
+it("keeps submission records when stored files cannot be deleted, then finishes on retry", async () => {
+  const { user } = await createTestUser();
+  const { course } = await createTestCourse(user._id);
+  const { assignment } = await createTestAssignment(course._id, { assignmentType: "project" });
+  await Submission.create({ assignment: assignment._id, student: user._id });
+  await Course.updateOne(
+    { _id: course._id },
+    { $set: { deletedAt: new Date(Date.now() - MIN_PURGE_AGE_MS - 1000) } }
+  );
+  jest.spyOn(getStorage(), "deletePrefix").mockRejectedValueOnce(new Error("storage down"));
+
+  await expect(purgeCourse(course._id)).rejects.toThrow("Failed to delete stored files");
+  expect(await Submission.countDocuments({})).toBe(1);
+
+  expect((await purgeCourse(course._id)).purged).toBe(true);
+  expect(await Submission.countDocuments({})).toBe(0);
 });
 
 describe("purgeCourse completeness, idempotency, interruption & concurrency", () => {

@@ -347,6 +347,11 @@ describe("Course soft delete & user trash routes", () => {
         })
       );
       expect(restoreRes.status).toBe(200);
+      // Only identifying fields are returned, never the roster or share list
+      expect((await restoreRes.json()).course).toEqual({
+        _id: course._id.toString(),
+        title: course.title,
+      });
       expect(await Course.findById(course._id)).not.toBeNull();
 
       // Course currently mid-purge (PURGING_SENTINEL) -> 404 even for admin

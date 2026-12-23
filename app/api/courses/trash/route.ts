@@ -125,8 +125,10 @@ export async function PATCH(request: NextRequest) {
     }
 
     // Non-admins restoring a course that counts toward the owned-course limit
-    // must stay within the same limit enforced by course generation.
-    let enforcedLimit: number | null = null;
+    // must stay within the same limit enforced by course generation. Like the
+    // generation check this is best-effort: simultaneous requests can exceed it
+    // by a course, which is preferable to undoing a restore that already
+    // succeeded.
     if (user.role !== "admin" && course.owner) {
       let ownerTier: SubscriptionTier = user.subscriptionTier;
       if (course.owner.toString() !== user.userId) {
@@ -150,12 +152,8 @@ export async function PATCH(request: NextRequest) {
           { status: 409 }
         );
       }
-      if (Number.isFinite(limitCheck.limit)) {
-        enforcedLimit = limitCheck.limit;
-      }
     }
 
-    const previousDeletedAt = course.deletedAt;
     const restored = await restoreTrashedCourse(courseId, {
       respectRetention: true,
     });
@@ -167,28 +165,9 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
-    if (enforcedLimit !== null && course.owner) {
-      const activeCount = await Course.countDocuments({
-        owner: course.owner,
-        deletedAt: null,
-      });
-      if (activeCount > enforcedLimit) {
-        await Course.updateOne(
-          { _id: course._id, deletedAt: null },
-          { $set: { deletedAt: previousDeletedAt } }
-        );
-        return NextResponse.json(
-          {
-            error: `You've reached the maximum of ${enforcedLimit} courses. Delete another course before restoring this one.`,
-          },
-          { status: 409 }
-        );
-      }
-    }
-
     return NextResponse.json({
       message: "Course restored",
-      course: restored,
+      course: { _id: restored._id, title: restored.title },
     });
   } catch (error) {
     captureException(error, { operation: "Restore course from trash error" });

@@ -9,7 +9,7 @@ Enrolled users submit text or a URL to published assignments. Quizzes go through
 
 ## Project file storage
 
-Files go through `lib/storage`: local disk (`data/uploads/`) by default, or S3 with `STORAGE_PROVIDER=s3`. Serverless production rejects uploads to local disk. Count, size and extension limits come from the assignment, and file content is checked against the extension. Users add and remove only their own files, and only while the submission is a draft.
+Files go through `lib/storage`: local disk (`data/uploads/`) by default, or S3 with `STORAGE_PROVIDER=s3`. Serverless production rejects uploads to local disk. Count, size and extension limits come from the assignment, and images, PDFs, ZIP files and Office documents must have content that matches their extension; other formats are not checked beyond rejecting ones that are clearly something else. Users add and remove only their own files, and only while the submission is a draft.
 
 - Enforced in: `app/api/courses/[id]/assignments/[assignmentId]/files/route.ts`, `lib/storage/factory.ts`, `lib/utils/fileMagic.ts`.
 - Tested in: `__tests__/integration/files/assignmentFiles.test.ts` ("allows first draft submission, transitions to submitted, and locks file add/delete once submitted", "enforces maxFiles under simultaneous uploads from a cold start and removes rejected stored files", "rejects uploads in serverless production when STORAGE_PROVIDER is local").

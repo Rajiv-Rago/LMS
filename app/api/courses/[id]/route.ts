@@ -98,6 +98,7 @@ export async function GET(
           !course.moderationRemovedAt,
         isEnrolled: perms.isEnrolled,
         isInstructor: perms.isInstructor,
+        isSharedWith: perms.isSharedWith,
       },
     });
   } catch (error) {

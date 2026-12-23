@@ -173,8 +173,7 @@ export default function LessonDetailPage({
 
   // Fetch AI credits when permissions are available
   useEffect(() => {
-    const canFeedback = permissions?.canEdit || permissions?.isSharedWith;
-    if (!canFeedback) return;
+    if (!permissions?.canEdit) return;
 
     fetch("/api/ai/credits")
       .then((res) => (res.ok ? res.json() : null))
@@ -487,7 +486,7 @@ export default function LessonDetailPage({
 
   useEffect(() => {
     if (!lesson || lesson._id !== lessonId || lesson.learningResources?.length || generating || swapping || lesson.generationStatus === "generating" || lesson.generationStatus === "skeleton") return;
-    if (!permissions?.canEdit && !permissions?.isSharedWith) return;
+    if (!permissions?.canEdit) return;
     if (resourceSearchTriedRef.current === lessonId) return;
     resourceSearchTriedRef.current = lessonId;
     void handleRefreshResources();
@@ -599,9 +598,7 @@ export default function LessonDetailPage({
   if (!lesson) return null;
 
   const canGenerate = isOwnedCourse && permissions?.canEdit;
-  const canFeedback =
-    isOwnedCourse &&
-    (permissions?.canEdit || permissions?.isSharedWith);
+  const canFeedback = isOwnedCourse && !!permissions?.canEdit;
   const isSkeleton =
     lesson.contentType === "text" &&
     (lesson.generationStatus === "skeleton" || (!lesson.content?.trim() && isOwnedCourse));
@@ -991,7 +988,7 @@ export default function LessonDetailPage({
 
 
                     {/* Undo bar after regeneration */}
-                    {undoAvailable && (
+                    {permissions?.canEdit && undoAvailable && (
                       <div className="mt-4 flex items-center justify-between rounded-lg bg-zinc-800 dark:bg-zinc-700 text-white px-4 py-3">
                         <span className="text-sm font-medium">
                           Lesson updated
@@ -1013,14 +1010,14 @@ export default function LessonDetailPage({
                     <LearningResources
                       resources={lesson.learningResources}
                       sources={lesson.sources}
-                      canRefresh={!!(permissions?.canEdit || permissions?.isSharedWith)}
+                      canRefresh={!!permissions?.canEdit}
                       creditsRemaining={creditsRemaining}
                       refreshing={refreshingResources}
                       error={resourceError}
                       onRefresh={handleRefreshResources}
                     />
 
-                {showFeedback && <Dialog title="Improve this lesson" onClose={() => setShowFeedback(false)} busy={generating}>
+                {showFeedback && permissions?.canEdit && <Dialog title="Improve this lesson" onClose={() => setShowFeedback(false)} busy={generating}>
                   <FeedbackSection dialogMode onSubmit={feedback => { setShowFeedback(false); handleGenerate(feedback); }} creditsRemaining={creditsRemaining} disabled={generating} generating={generating} />
                 </Dialog>}
                 {showVideoPicker && <Dialog title="Replace with YouTube video" onClose={() => setShowVideoPicker(false)} busy={swapping}>

@@ -12,6 +12,12 @@ export interface CoursePermissions {
   canView: boolean;
 }
 
+export function canReadCourseAssignments(
+  perms: Pick<CoursePermissions, "canEdit" | "isEnrolled" | "isSharedWith"> | null | undefined
+): boolean {
+  return Boolean(perms && (perms.canEdit || perms.isEnrolled || perms.isSharedWith));
+}
+
 function resolveId(field: unknown): string {
   if (field && typeof field === "object" && "_id" in field) {
     return (field as { _id: { toString(): string } })._id.toString();

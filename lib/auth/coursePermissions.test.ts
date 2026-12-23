@@ -6,7 +6,7 @@ import {
 import { createTestUser, createTestCourse } from "@/__tests__/helpers/fixtures";
 import Enrollment from "@/lib/models/Enrollment";
 import { JWTPayload } from "@/lib/auth/types";
-import { getCoursePermissions } from "./coursePermissions";
+import { getCoursePermissions, canReadCourseAssignments } from "./coursePermissions";
 
 beforeAll(async () => {
   await connectTestDb();
@@ -180,5 +180,48 @@ describe("getCoursePermissions", () => {
       makePayload(admin._id.toString(), "admin")
     );
     expect(adminPerms.canEdit).toBe(true);
+  });
+
+  it("canReadCourseAssignments allows editors, enrolled students, and shared users, and rejects signed-out and unrelated users even on published/unlisted courses", async () => {
+    const { user: instructor } = await createTestUser({ role: "user" });
+    const { user: owner } = await createTestUser({ role: "user" });
+    const { user: admin } = await createTestUser({ role: "admin" });
+    const { user: student } = await createTestUser({ role: "user" });
+    const { user: sharedUser } = await createTestUser({ role: "user" });
+    const { user: outsider } = await createTestUser({ role: "user" });
+
+    for (const accessLevel of ["published", "unlisted", "restricted"] as const) {
+      const { course } = await createTestCourse(instructor._id, {
+        owner: owner._id,
+        accessLevel,
+      });
+      course.sharedWith.push(sharedUser._id);
+      await course.save();
+      await Enrollment.create({ course: course._id, student: student._id });
+
+      const anonPerms = await getCoursePermissions(course, null);
+      const outsiderPerms = await getCoursePermissions(course, makePayload(outsider._id.toString()));
+      const studentPerms = await getCoursePermissions(course, makePayload(student._id.toString()));
+      const sharedPerms = await getCoursePermissions(course, makePayload(sharedUser._id.toString()));
+      const instructorPerms = await getCoursePermissions(course, makePayload(instructor._id.toString()));
+      const ownerPerms = await getCoursePermissions(course, makePayload(owner._id.toString()));
+      const adminPerms = await getCoursePermissions(course, makePayload(admin._id.toString(), "admin"));
+
+      // canView remains true for published/unlisted courses
+      expect(anonPerms.canView).toBe(accessLevel !== "restricted");
+      expect(outsiderPerms.canView).toBe(accessLevel !== "restricted");
+
+      // canReadCourseAssignments rejects signed-out and unrelated users regardless of accessLevel
+      expect(canReadCourseAssignments(null)).toBe(false);
+      expect(canReadCourseAssignments(anonPerms)).toBe(false);
+      expect(canReadCourseAssignments(outsiderPerms)).toBe(false);
+
+      // Allows enrolled, shared-with, instructor, owner, and admin
+      expect(canReadCourseAssignments(studentPerms)).toBe(true);
+      expect(canReadCourseAssignments(sharedPerms)).toBe(true);
+      expect(canReadCourseAssignments(instructorPerms)).toBe(true);
+      expect(canReadCourseAssignments(ownerPerms)).toBe(true);
+      expect(canReadCourseAssignments(adminPerms)).toBe(true);
+    }
   });
 });

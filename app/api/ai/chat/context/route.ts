@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { dbConnect } from '@/lib/db';
 import { Course } from '@/lib/models';
 import { authenticate } from '@/lib/auth';
-import { getCoursePermissions } from '@/lib/auth/coursePermissions';
+import { getCoursePermissions, canReadCourseAssignments } from '@/lib/auth/coursePermissions';
 import { validateObjectId } from '@/lib/utils/validateObjectId';
 import { pageContextSchema, resolveTutorContext, TutorContextError } from '@/lib/ai/services/tutorContext';
 import { captureException } from '@/lib/logger';
@@ -22,7 +22,7 @@ export async function GET(request: NextRequest) {
     if (!course) return NextResponse.json({ error: 'Course not found' }, { status: 404 });
     const permissions = await getCoursePermissions(course, user);
     if (!permissions.canView) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-    const context = await resolveTutorContext(course, page.data, permissions.canEdit || permissions.isSharedWith);
+    const context = await resolveTutorContext(course, page.data, permissions.canEdit, canReadCourseAssignments(permissions));
     return NextResponse.json({ title: context.pageTitle });
   } catch (error) {
     if (error instanceof TutorContextError) return NextResponse.json({ error: error.message }, { status: error.status });

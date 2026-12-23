@@ -6,7 +6,10 @@ import { getCoursePermissions } from '@/lib/auth/coursePermissions';
 jest.mock('@/lib/db', () => ({ dbConnect: jest.fn() }));
 jest.mock('@/lib/models', () => ({ Course: { findById: jest.fn() }, AIChatSession: { findOne: jest.fn(), create: jest.fn(), updateMany: jest.fn() } }));
 jest.mock('@/lib/auth', () => ({ authenticate: jest.fn().mockResolvedValue({ userId: 'user', subscriptionTier: 'free' }), requireCsrf: jest.fn(), requireVerifiedEmail: jest.fn() }));
-jest.mock('@/lib/auth/coursePermissions', () => ({ getCoursePermissions: jest.fn() }));
+jest.mock('@/lib/auth/coursePermissions', () => ({
+  ...jest.requireActual('@/lib/auth/coursePermissions'),
+  getCoursePermissions: jest.fn(),
+}));
 jest.mock('@/lib/ai/rateLimit', () => ({ enforceAIRateLimit: jest.fn().mockResolvedValue({ blocked: false, result: {} }), addRateLimitHeaders: jest.fn() }));
 jest.mock('@/lib/ai', () => ({ resolveProvider: () => ({ provider: 'openrouter', apiKey: 'test', model: 'test-model' }), createAIProvider: jest.fn() }));
 jest.mock('@/lib/ai/utils/userPreferences', () => ({ getUserAIPreferences: jest.fn() }));
@@ -22,7 +25,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   session = { _id: sessionId, messages: [{ role: 'assistant', content: 'Earlier answer' }], save: jest.fn() };
   (Course.findById as jest.Mock).mockResolvedValue({ _id: courseId, title: 'Math' });
-  (getCoursePermissions as jest.Mock).mockResolvedValue({ canView: true });
+  (getCoursePermissions as jest.Mock).mockResolvedValue({ canView: true, canEdit: false, isEnrolled: true, isSharedWith: false });
   (resolveTutorContext as jest.Mock).mockResolvedValue({ courseName: 'Math', pageTitle: 'Limits', pageContent: 'Fresh content' });
   (AIChatSession.findOne as jest.Mock).mockReturnValue({ sort: jest.fn().mockResolvedValue(session) });
   mockChat.mockResolvedValue({ content: 'New answer' });
@@ -34,7 +37,7 @@ it('resumes the active conversation with fresh authorized context and OpenRouter
 });
 it('retains lessonId compatibility', async () => {
   await POST(request({ lessonId: sessionId }));
-  expect(resolveTutorContext).toHaveBeenCalledWith(expect.anything(), { type: 'lesson', entityId: sessionId }, undefined);
+  expect(resolveTutorContext).toHaveBeenCalledWith(expect.anything(), { type: 'lesson', entityId: sessionId }, false, true);
 });
 it('requires session ownership and matching course', async () => {
   (AIChatSession.findOne as jest.Mock).mockResolvedValue(null);

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { dbConnect } from "@/lib/db";
 import { Course, Assignment, Submission } from "@/lib/models";
 import { authenticate, requireCsrf } from "@/lib/auth";
-import { getCoursePermissions } from "@/lib/auth/coursePermissions";
+import { getCoursePermissions, canReadCourseAssignments } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import { sanitizeSubmissionForViewer } from "@/lib/utils/quizGrader";
 import { captureException } from "@/lib/logger";
@@ -43,7 +43,7 @@ export async function GET(
 
     const perms = await getCoursePermissions(course, user);
 
-    if (!perms.canView) {
+    if (!canReadCourseAssignments(perms)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 

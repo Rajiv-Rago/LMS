@@ -173,7 +173,7 @@ describe("POST /api/courses/ai/[courseId]/lessons/[lessonId]/generate", () => {
     expect(body).toContain("event: done");
   });
 
-  it("streams generated lesson content for sharedWith user", async () => {
+  it("returns 403 for sharedWith user without charging credits, calling provider, or mutating lesson", async () => {
     const { user: owner } = await createTestUser({ role: "user" });
     const { user: sharedUser, token: sharedToken } = await createTestUser({
       role: "user",
@@ -189,7 +189,7 @@ describe("POST /api/courses/ai/[courseId]/lessons/[lessonId]/generate", () => {
     const request = buildRequest(
       "POST",
       `/api/courses/ai/${course._id}/lessons/${lesson._id}/generate`,
-      { token: sharedToken, body: {} }
+      { token: sharedToken, body: { feedback: "Make it simpler" } }
     );
     const response = await generatePOST(request, {
       params: Promise.resolve({
@@ -197,13 +197,15 @@ describe("POST /api/courses/ai/[courseId]/lessons/[lessonId]/generate", () => {
         lessonId: lesson._id.toString(),
       }),
     });
-    const { status, contentType, body } = await parseSseResponse(response);
+    const { status, data } = await parseResponse<{ error: string }>(response);
 
-    expect(status).toBe(200);
-    expect(contentType).toContain("text/event-stream");
-    expect(body).toContain("event: chunk");
-    expect(body).toContain("Updated lesson content");
-    expect(body).toContain("event: done");
+    expect(status).toBe(403);
+    expect(data.error).toBe("Forbidden");
+    expect(enforceAIRateLimit).not.toHaveBeenCalled();
+    expect(LessonContentGeneratorService).not.toHaveBeenCalled();
+    const unchanged = await Lesson.findById(lesson._id);
+    expect(unchanged?.content).toBe("Original content");
+    expect(unchanged?.generationStatus).toBe("completed");
   });
 
   it("returns 403 for enrolled-only user", async () => {

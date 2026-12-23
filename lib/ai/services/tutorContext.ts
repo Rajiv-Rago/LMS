@@ -15,7 +15,12 @@ export class TutorContextError extends Error {
   constructor(message: string, public status = 404) { super(message); }
 }
 
-export async function resolveTutorContext(course: ICourse, page: PageContext = { type: 'overview' }, canViewDrafts = false): Promise<TutorContext> {
+export async function resolveTutorContext(
+  course: ICourse,
+  page: PageContext = { type: 'overview' },
+  canViewDrafts = false,
+  canReadAssignments = canViewDrafts
+): Promise<TutorContext> {
   const context: TutorContext = {
     courseName: course.title,
     courseSummary: course.description,
@@ -57,6 +62,7 @@ export async function resolveTutorContext(course: ICourse, page: PageContext = {
     context.pageTitle = courseModule.title;
     context.pageContent = JSON.stringify({ description: courseModule.description, lessons });
   } else if (page.type === 'assignment') {
+    if (!canReadAssignments) throw new TutorContextError('Forbidden', 403);
     const assignment = await Assignment.findOne({ _id: page.entityId, course: course._id, deletedAt: null });
     if (!assignment) throw new TutorContextError('Assignment does not belong to this course');
     if (!assignment.isPublished && !canViewDrafts) throw new TutorContextError('Assignment not found');

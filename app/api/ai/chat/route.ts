@@ -3,7 +3,7 @@ import { z } from "zod";
 import { dbConnect } from "@/lib/db";
 import { Course, AIChatSession } from "@/lib/models";
 import { authenticate, requireCsrf, requireVerifiedEmail } from "@/lib/auth";
-import { getCoursePermissions } from "@/lib/auth/coursePermissions";
+import { getCoursePermissions, canReadCourseAssignments } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import { createAIProvider, resolveProvider } from "@/lib/ai";
 import { AITier, AIProviderName } from "@/lib/ai/types";
@@ -52,11 +52,6 @@ export async function POST(request: NextRequest) {
     const verifyError = requireVerifiedEmail(user);
     if (verifyError) return verifyError;
 
-    // Rate limit check
-    const subTier = user.role === "admin" ? "admin" as const : user.subscriptionTier;
-    const rateCheck = await enforceAIRateLimit(user.userId, subTier, "questions");
-    if (rateCheck.blocked) return rateCheck.response;
-
     const body = await request.json();
     const validation = createChatSchema.safeParse(body);
 
@@ -86,11 +81,21 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
-    const context = await resolveTutorContext(course, pageContext || (lessonId ? { type: "lesson", entityId: lessonId } : { type: "overview" }), perms.canEdit || perms.isSharedWith);
+    const context = await resolveTutorContext(
+      course,
+      pageContext || (lessonId ? { type: "lesson", entityId: lessonId } : { type: "overview" }),
+      perms.canEdit,
+      canReadCourseAssignments(perms)
+    );
     if (sessionId) {
       const invalidSessionId = validateObjectId(sessionId, "Session ID");
       if (invalidSessionId) return invalidSessionId;
     }
+
+    // Rate limit check (after verifying course and context permissions)
+    const subTier = user.role === "admin" ? "admin" as const : user.subscriptionTier;
+    const rateCheck = await enforceAIRateLimit(user.userId, subTier, "questions");
+    if (rateCheck.blocked) return rateCheck.response;
 
     const userPreferences = (tier || reqProvider) ? undefined : await getUserAIPreferences(user.userId);
 

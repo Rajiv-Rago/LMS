@@ -11,7 +11,7 @@ import { getUserAIPreferences } from "@/lib/ai/utils/userPreferences";
 import { generateContentSchema } from "@/lib/validation/aiSchemas";
 import { LessonContentGeneratorService } from "@/lib/ai/services/lessonContentGenerator";
 import { extractTargetLevel, extractComplexity } from "@/lib/ai/utils/promptUtils";
-import { enforceAIRateLimit } from "@/lib/ai/rateLimit";
+import { enforceAIRateLimit, refundAIRateLimit } from "@/lib/ai/rateLimit";
 import { logAIGeneration } from "@/lib/utils/aiGenerationLogger";
 import { recalculateModuleStatus } from "@/lib/utils/moduleStatusUpdater";
 import { captureException } from "@/lib/logger";
@@ -22,6 +22,7 @@ import {
   LESSON_STREAM_TIMEOUT_MS,
   availableLessonClaimFilter,
   isAuthoredLesson,
+  isLessonPendingGeneration,
   validateGeneratedLessonContent,
   wasLessonPreviouslyCompleted,
 } from "@/lib/utils/lessonGeneration";
@@ -214,16 +215,36 @@ export async function POST(
         ? Lesson.updateOne(claimFilter, { $set: { generationStatus: "skeleton" } })
         : releaseClaim();
     const subTier = user.role === "admin" ? "admin" as const : user.subscriptionTier;
-    let rateCheck;
+    let rateLimit;
     try {
-      rateCheck = await enforceAIRateLimit(user.userId, subTier, "credits");
+      // A bulk request holding the module has already paid for its empty lessons
+      const paidByBulk =
+        isLessonPendingGeneration(previousLesson) &&
+        (await Module.exists({
+          _id: courseModule._id,
+          generationReservationId: { $ne: null },
+          generationReservationExpiresAt: { $gt: new Date() },
+        }));
+      if (!paidByBulk) {
+        const rateCheck = await enforceAIRateLimit(user.userId, subTier, "credits");
+        if (rateCheck.blocked) {
+          await undoClaim();
+          return rateCheck.response;
+        }
+        rateLimit = rateCheck.result;
+      }
     } catch (error) {
       await undoClaim().catch(() => {});
       throw error;
     }
-    if (rateCheck.blocked) {
-      await undoClaim();
-      return rateCheck.response;
+
+    // Nothing has been sent to the provider yet, so a cancelled request is free
+    if (request.signal.aborted) {
+      await undoClaim().catch(() => {});
+      if (rateLimit) {
+        await refundAIRateLimit(user.userId, subTier, "credits", 1, rateLimit.dateKey);
+      }
+      return new Response(null, { status: 499 });
     }
 
     const encoder = new TextEncoder();
@@ -447,10 +468,12 @@ export async function POST(
       "Cache-Control": "no-cache",
       "Connection": "keep-alive",
       [CORRELATION_HEADER]: correlationId,
-      "X-RateLimit-Limit": String(rateCheck.result.limit),
-      "X-RateLimit-Remaining": String(rateCheck.result.remaining),
-      "X-RateLimit-Reset": rateCheck.result.resetAt,
     });
+    if (rateLimit) {
+      headers.set("X-RateLimit-Limit", String(rateLimit.limit));
+      headers.set("X-RateLimit-Remaining", String(rateLimit.remaining));
+      headers.set("X-RateLimit-Reset", rateLimit.resetAt);
+    }
 
     return new Response(stream, { headers });
   } catch (error) {

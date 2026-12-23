@@ -234,6 +234,7 @@ registerHandler(
                   (async () => {
                     const isVideoLesson =
                       includeVideos &&
+                      env.YOUTUBE_API_KEY &&
                       lessonData.contentType === "video" &&
                       lessonData.videoSearchQuery;
 
@@ -419,11 +420,19 @@ registerHandler(
         return { courseId: courseId.toString() };
       }
 
-      await cleanupAttemptRecords().catch((cleanupError) => {
-        captureException(cleanupError, {
-          operation: "Cleanup syllabus child records after course insert failure",
+      // After a timeout or lost connection the insert may still apply later, so
+      // only clean up when the database or validation definitely refused it.
+      // Otherwise the children stay behind, unreachable but harmless.
+      const refused =
+        courseCreateError instanceof mongoose.Error.ValidationError ||
+        (courseCreateError as { code?: unknown } | null)?.code === 11000;
+      if (refused) {
+        await cleanupAttemptRecords().catch((cleanupError) => {
+          captureException(cleanupError, {
+            operation: "Cleanup syllabus child records after course insert failure",
+          });
         });
-      });
+      }
 
       if (normalizedJobId && isDuplicateSyllabusJobError(courseCreateError)) {
         const existingCourse = await Course.findOne(

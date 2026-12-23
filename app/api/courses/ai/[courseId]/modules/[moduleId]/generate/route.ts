@@ -209,7 +209,11 @@ export async function POST(
         },
       },
       { new: false }
-    );
+    ).catch(async (reserveError) => {
+      // The write may have applied even though it reported an error
+      await releaseModuleReservation(moduleId, reservationId).catch(() => {});
+      throw reserveError;
+    });
 
     if (!previousModule) {
       return NextResponse.json(

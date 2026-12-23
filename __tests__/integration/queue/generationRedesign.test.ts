@@ -22,7 +22,12 @@ jest.mock("@/lib/ai/services/syllabusGenerator", () => ({
   SyllabusGeneratorService: jest.fn(() => ({ generateSyllabus: mockGenerateSyllabus })),
 }));
 jest.mock("@/lib/ai/services/lessonContentGenerator", () => ({
-  LessonContentGeneratorService: jest.fn(() => ({ generateLessonContent: mockGenerateLesson })),
+  LessonContentGeneratorService: jest.fn(() => ({
+    generateLessonContent: mockGenerateLesson,
+    async *streamLessonContent() {
+      yield { type: "complete", content: "Streamed body", keyTakeaways: [] };
+    },
+  })),
 }));
 jest.mock("@/lib/ai/services/learningResources", () => ({
   selectLearningResources: jest.fn().mockResolvedValue([]),
@@ -43,6 +48,9 @@ import { registerHandler, getHandler, handlersReady } from "@/lib/queue/handlers
 import { recalculateModuleStatus } from "@/lib/utils/moduleStatusUpdater";
 import { POST as modulePOST } from "@/app/api/courses/ai/[courseId]/modules/[moduleId]/generate/route";
 import { POST as generateAllPOST } from "@/app/api/courses/ai/[courseId]/generate-all/route";
+import { POST as lessonPOST } from "@/app/api/courses/ai/[courseId]/lessons/[lessonId]/generate/route";
+import { PATCH as syllabusPATCH } from "@/app/api/courses/ai/[courseId]/syllabus/route";
+import { PATCH as lessonPATCH } from "@/app/api/courses/[id]/modules/[moduleId]/lessons/[lessonId]/route";
 import { GET as moduleGET } from "@/app/api/courses/[id]/modules/[moduleId]/route";
 
 let syllabusHandler: JobHandler;
@@ -274,6 +282,19 @@ describe("syllabus commit point", () => {
     await syllabusHandler(await input());
     expect(await counts()).toEqual({ courses: 1, modules: 2, lessons: 4, assignments: 2 });
   });
+
+  it("keeps the children when a timed-out course insert applies later", async () => {
+    const create = Course.create.bind(Course) as (doc: unknown) => Promise<unknown>;
+    let late: Promise<unknown> = Promise.resolve();
+    jest.spyOn(Course, "create").mockImplementationOnce((async (doc: unknown) => {
+      late = wait(200).then(() => create(doc));
+      throw new Error("socket timeout");
+    }) as never);
+
+    await expect(syllabusHandler(await input())).rejects.toThrow("socket timeout");
+    await late;
+    expect(await counts()).toEqual({ courses: 1, modules: 2, lessons: 4, assignments: 2 });
+  });
 });
 
 describe("module reservation", () => {
@@ -393,6 +414,75 @@ describe("bulk generation rule", () => {
     expect(sendNotification).toHaveBeenCalledWith(
       expect.objectContaining({ message: expect.stringContaining("2 failed lessons") })
     );
+  });
+});
+
+describe("single and bulk generation together", () => {
+  const generateLesson = async (token: string, courseId: string, lessonId: string) => {
+    const res = await lessonPOST(
+      buildRequest("POST", "/api/generate-lesson", { token, body: {} }),
+      { params: Promise.resolve({ courseId, lessonId }) }
+    );
+    await res.text();
+    return res.status;
+  };
+
+  it("charges a lesson once when a bulk request is waiting to run", async () => {
+    const { userId, token, courseId, modules } = await setup();
+    const lesson = await addLesson(modules[0]._id);
+
+    expect((await generateModule(token, courseId, modules[0]._id.toString())).status).toBe(202);
+    expect(await creditsUsed(userId)).toBe(1);
+    expect(await generateLesson(token, courseId, lesson._id.toString())).toBe(200);
+    expect(await creditsUsed(userId)).toBe(1);
+
+    // Replacing the finished lesson was not part of the bulk request
+    expect(await generateLesson(token, courseId, lesson._id.toString())).toBe(200);
+    expect(await creditsUsed(userId)).toBe(2);
+  });
+
+  it("does not charge bulk for a lesson already being generated", async () => {
+    const { userId, token, courseId, modules } = await setup();
+    await addLesson(modules[0]._id, { generationStatus: "generating" });
+    await addLesson(modules[0]._id, { order: 1 });
+
+    expect((await generateAll(token, courseId)).status).toBe(202);
+    expect(await creditsUsed(userId)).toBe(1);
+  });
+});
+
+it("keeps hand-written content when the syllabus outline changes", async () => {
+  const { token, courseId, modules } = await setup();
+  const moduleId = modules[0]._id.toString();
+  const lesson = await addLesson(modules[0]._id, { lessonOutline: "Old" });
+  const lessonId = lesson._id.toString();
+
+  const edited = await lessonPATCH(
+    buildRequest("PATCH", "/api/lesson", { token, body: { content: "Written by hand" } }),
+    { params: Promise.resolve({ id: courseId, moduleId, lessonId }) }
+  );
+  expect(edited.status).toBe(200);
+  const res = await syllabusPATCH(
+    buildRequest("PATCH", "/api/syllabus", {
+      token,
+      body: {
+        modules: [
+          {
+            _id: moduleId,
+            title: "Module",
+            order: 0,
+            lessons: [{ _id: lessonId, title: "Lesson", lessonOutline: "New", order: 0 }],
+          },
+        ],
+      },
+    }),
+    { params: Promise.resolve({ courseId }) }
+  );
+  expect(res.status).toBe(200);
+  expect(await Lesson.findById(lessonId)).toMatchObject({
+    lessonOutline: "New",
+    content: "Written by hand",
+    generationStatus: "completed",
   });
 });
 

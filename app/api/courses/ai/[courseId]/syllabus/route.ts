@@ -274,17 +274,12 @@ export async function PATCH(
             );
 
             if (lesson) {
-              const outlineChanged = lesson.lessonOutline !== lessonData.lessonOutline;
               lesson.title = lessonData.title;
               lesson.lessonOutline = lessonData.lessonOutline;
               lesson.order = lessonData.order;
 
-              if (outlineChanged && lesson.generationStatus === "completed") {
-                lesson.generationStatus = "skeleton";
-                lesson.content = "";
-                lesson.keyTakeaways = [];
-              }
-
+              // A new outline keeps saved content: it may be hand-written, and
+              // only an explicit regeneration may replace it.
               await lesson.save();
             }
           }

@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
 import { useRouter } from "next/navigation";
-import { BookOpen } from "lucide-react";
+import { BookOpen, RotateCcw, Trash2 } from "lucide-react";
 import { Skeleton, SkeletonCard } from "@/components/ui/Skeleton";
 import EmptyState from "@/components/ui/EmptyState";
 import { useConfirm } from "@/lib/hooks/useConfirm";
@@ -26,7 +26,16 @@ interface Course {
   owner?: string;
 }
 
+interface TrashedCourse {
+  _id: string;
+  title: string;
+  description?: string;
+  deletedAt: string;
+  purgeAt?: string;
+}
+
 type Filter = "all" | "created" | "enrolled";
+type TrashStatus = "loading" | "loaded" | "error";
 
 export default function CoursesPage() {
   const router = useRouter();
@@ -34,27 +43,63 @@ export default function CoursesPage() {
   const toast = useToast();
   const [user, setUser] = useState<User | null>(null);
   const [courses, setCourses] = useState<Course[]>([]);
+  const [trash, setTrash] = useState<TrashedCourse[]>([]);
+  const [trashStatus, setTrashStatus] = useState<TrashStatus>("loading");
+  const [trashError, setTrashError] = useState<string | null>(null);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+  const [autoPurgeEnabled, setAutoPurgeEnabled] = useState<boolean | null>(null);
+  const [retentionDays, setRetentionDays] = useState<number | null>(null);
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [menuOpen, setMenuOpen] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
+  const fetchTrash = useCallback(async () => {
+    setTrashStatus("loading");
+    setTrashError(null);
+    setRestoreError(null);
+    try {
+      const res = await fetch("/api/courses/trash");
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        setTrashStatus("error");
+        setTrashError(data?.error || "Unable to load trash.");
+        return;
+      }
+
+      const data = await res.json();
+      setTrash(Array.isArray(data.courses) ? data.courses : []);
+      setAutoPurgeEnabled(
+        typeof data.autoPurgeEnabled === "boolean" ? data.autoPurgeEnabled : null
+      );
+      setRetentionDays(
+        typeof data.retentionDays === "number" ? data.retentionDays : null
+      );
+      setTrashStatus("loaded");
+    } catch {
+      setTrashStatus("error");
+      setTrashError("Unable to load trash.");
+    }
+  }, []);
+
   useEffect(() => {
     async function fetchData() {
       try {
-        const [userRes, coursesRes] = await Promise.all([
+        const [userResult, coursesResult] = await Promise.allSettled([
           fetch("/api/auth/me"),
           fetch("/api/courses"),
         ]);
 
-        if (userRes.ok) {
-          const userData = await userRes.json();
+        if (userResult.status === "fulfilled" && userResult.value.ok) {
+          const userData = await userResult.value.json();
           setUser(userData.user);
         }
 
-        if (coursesRes.ok) {
-          const coursesData = await coursesRes.json();
+        if (coursesResult.status === "fulfilled" && coursesResult.value.ok) {
+          const coursesData = await coursesResult.value.json();
           setCourses(coursesData.courses);
         }
       } catch {
@@ -63,8 +108,13 @@ export default function CoursesPage() {
         setLoading(false);
       }
     }
-    fetchData();
+    void fetchData();
   }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    void fetchTrash();
+  }, [user, fetchTrash]);
 
   useEffect(() => {
     function handleClick(e: MouseEvent) {
@@ -93,10 +143,16 @@ export default function CoursesPage() {
 
   const handleDelete = async (courseId: string, courseTitle: string) => {
     setMenuOpen(null);
+    const message =
+      autoPurgeEnabled === true && retentionDays !== null
+        ? `Move "${courseTitle}" to Trash? You can restore it from Trash for ${retentionDays} ${retentionDays === 1 ? "day" : "days"} before it is permanently deleted.`
+        : autoPurgeEnabled === false
+          ? `Move "${courseTitle}" to Trash? You can restore it later from the Trash section.`
+          : `Move "${courseTitle}" to Trash? You can restore it from the Trash section while it remains in Trash.`;
     const confirmed = await confirm({
-      title: "Delete Course",
-      message: `Are you sure you want to delete "${courseTitle}"? This action cannot be undone.`,
-      confirmLabel: "Delete",
+      title: "Move Course to Trash",
+      message,
+      confirmLabel: "Move to Trash",
       destructive: true,
     });
     if (!confirmed) return;
@@ -107,14 +163,56 @@ export default function CoursesPage() {
         headers: { "X-Requested-With": "XMLHttpRequest" },
       });
       if (res.ok) {
+        const data = await res.json().catch(() => null);
         setCourses((prev) => prev.filter((c) => c._id !== courseId));
-        toast.success("Course deleted");
+        if (data && typeof data.autoPurgeEnabled === "boolean") {
+          setAutoPurgeEnabled(data.autoPurgeEnabled);
+        }
+        await fetchTrash();
+        toast.success("Course moved to trash");
       } else {
-        const data = await res.json();
-        toast.error(data.error || "Failed to delete course");
+        const data = await res.json().catch(() => null);
+        toast.error(data?.error || "Failed to delete course");
       }
     } catch {
       toast.error("Failed to delete course");
+    }
+  };
+
+  const handleRestore = async (courseId: string) => {
+    setRestoringId(courseId);
+    setRestoreError(null);
+    try {
+      const res = await fetch(
+        `/api/courses/trash?id=${encodeURIComponent(courseId)}`,
+        {
+          method: "PATCH",
+          headers: { "X-Requested-With": "XMLHttpRequest" },
+        }
+      );
+      if (res.ok) {
+        setTrash((prev) => prev.filter((c) => c._id !== courseId));
+        const coursesRes = await fetch("/api/courses");
+        if (coursesRes.ok) {
+          const coursesData = await coursesRes.json();
+          setCourses(coursesData.courses);
+        }
+        toast.success("Course restored");
+      } else {
+        const data = await res.json().catch(() => null);
+        const message = data?.error || "Unable to restore course";
+        setRestoreError(message);
+        toast.error(message);
+        if (res.status === 404) {
+          await fetchTrash();
+        }
+      }
+    } catch {
+      const message = "Unable to restore course";
+      setRestoreError(message);
+      toast.error(message);
+    } finally {
+      setRestoringId(null);
     }
   };
 
@@ -262,6 +360,96 @@ export default function CoursesPage() {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {user && (
+        <div className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-800">
+          <button
+            type="button"
+            onClick={() => {
+              const next = !trashOpen;
+              setTrashOpen(next);
+              if (next) void fetchTrash();
+            }}
+            aria-expanded={trashOpen}
+            className="w-full flex items-center justify-between px-4 py-3 text-left text-sm font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800/50 rounded-lg transition-colors"
+          >
+            <span className="flex items-center gap-2">
+              <Trash2 className="w-4 h-4 text-zinc-500" />
+              Trash{trashStatus === "loaded" && trash.length > 0 ? ` (${trash.length})` : ""}
+            </span>
+            <span className="text-xs text-zinc-500 dark:text-zinc-400">
+              {trashOpen ? "Hide" : "Show"}
+            </span>
+          </button>
+
+          {trashOpen && (
+            <div className="border-t border-zinc-200 dark:border-zinc-800 px-4 py-3 space-y-3">
+              {restoreError && (
+                <p
+                  role="alert"
+                  className="text-sm text-red-600 dark:text-red-400"
+                >
+                  {restoreError}
+                </p>
+              )}
+
+              {trashStatus === "loading" && trash.length === 0 ? (
+                <p className="text-sm text-zinc-500 dark:text-zinc-400">
+                  Loading trash...
+                </p>
+              ) : trashStatus === "error" ? (
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p
+                    role="alert"
+                    className="text-sm text-red-600 dark:text-red-400"
+                  >
+                    {trashError || "Unable to load trash."}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void fetchTrash()}
+                    className="px-3 py-1.5 text-xs font-medium rounded-md border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors"
+                  >
+                    Retry
+                  </button>
+                </div>
+              ) : trash.length === 0 ? (
+                <p className="text-sm text-zinc-500 dark:text-zinc-400">
+                  Trash is empty.
+                </p>
+              ) : (
+                trash.map((course) => (
+                  <div
+                    key={course._id}
+                    className="flex flex-wrap items-center justify-between gap-3 py-2 border-b last:border-b-0 border-zinc-100 dark:border-zinc-800"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-zinc-900 dark:text-white truncate">
+                        {course.title}
+                      </p>
+                      <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                        Deleted {new Date(course.deletedAt).toLocaleDateString()}
+                        {autoPurgeEnabled === true && course.purgeAt
+                          ? ` · Deletes permanently after ${new Date(course.purgeAt).toLocaleString()}`
+                          : ""}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={restoringId === course._id}
+                      onClick={() => handleRestore(course._id)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 disabled:opacity-50 transition-colors"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      {restoringId === course._id ? "Restoring..." : "Restore"}
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

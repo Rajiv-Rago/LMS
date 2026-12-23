@@ -1,15 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
-import { dbConnect, withTransaction } from "@/lib/db";
+import { dbConnect } from "@/lib/db";
 import { authenticate, requireCsrf } from "@/lib/auth";
-import {
-  Course,
-  Module,
-  Lesson,
-  Assignment,
-  Submission,
-} from "@/lib/models";
+import { Course } from "@/lib/models";
 import { captureException } from "@/lib/logger";
 import { parsePagination, paginationMeta } from "@/lib/utils/pagination";
+import { validateObjectId } from "@/lib/utils/validateObjectId";
+import {
+  isAutoPurgeEnabled,
+  parseCourseTrashDays,
+  purgeCourse,
+  restoreTrashedCourse,
+} from "@/lib/courseTrash";
 
 // GET — list soft-deleted courses
 export async function GET(request: NextRequest) {
@@ -43,6 +44,8 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       courses: deletedCourses,
       pagination: paginationMeta(total, page, limit),
+      autoPurgeEnabled: isAutoPurgeEnabled(),
+      retentionDays: parseCourseTrashDays(),
     });
   } catch (error) {
     captureException(error, { operation: "List trash error" });
@@ -69,28 +72,27 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
-    const { courseId } = await request.json();
-    if (!courseId) {
+    const body = await request.json().catch(() => null);
+    const courseId = body?.courseId;
+    if (!courseId || typeof courseId !== "string") {
       return NextResponse.json(
         { error: "courseId is required" },
         { status: 400 }
       );
     }
 
+    const invalidId = validateObjectId(courseId, "Course ID");
+    if (invalidId) return invalidId;
+
     await dbConnect();
 
-    const course = await Course.findOne(
-      { _id: courseId, deletedAt: { $ne: null } },
-      null,
-      { includeSoftDeleted: true }
-    );
+    const course = await restoreTrashedCourse(courseId, {
+      respectRetention: false,
+    });
 
     if (!course) {
       return NextResponse.json({ error: "Course not found" }, { status: 404 });
     }
-
-    course.deletedAt = null;
-    await course.save();
 
     return NextResponse.json({ course });
   } catch (error) {
@@ -118,51 +120,43 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
-    const { courseId } = await request.json();
-    if (!courseId) {
+    const body = await request.json().catch(() => null);
+    const courseId = body?.courseId;
+    if (!courseId || typeof courseId !== "string") {
       return NextResponse.json(
         { error: "courseId is required" },
         { status: 400 }
       );
     }
 
+    const invalidId = validateObjectId(courseId, "Course ID");
+    if (invalidId) return invalidId;
+
     await dbConnect();
 
-    const course = await Course.findOne(
-      { _id: courseId, deletedAt: { $ne: null } },
-      null,
-      { includeSoftDeleted: true }
-    );
-
-    if (!course) {
-      return NextResponse.json({ error: "Course not found" }, { status: 404 });
-    }
-
-    await withTransaction(async (session) => {
-      // Delete all assignments and their submissions
-      const assignments = await Assignment.find(
-        { course: courseId },
-        null,
-        { session, includeSoftDeleted: true }
-      );
-      for (const assignment of assignments) {
-        await Submission.deleteMany(
-          { assignment: assignment._id },
-          { session }
+    const result = await purgeCourse(courseId);
+    if (!result.purged) {
+      if (result.reason === "too_recent" && result.retryAfter) {
+        const retryAfterIso = result.retryAfter.toISOString();
+        const retryAfterSeconds = Math.max(
+          1,
+          Math.ceil((result.retryAfter.getTime() - Date.now()) / 1000)
+        );
+        return NextResponse.json(
+          {
+            error: `Course was deleted too recently to purge safely while in-flight requests may still be finishing. Retry after ${retryAfterIso}.`,
+            retryAfter: retryAfterIso,
+          },
+          {
+            status: 409,
+            headers: {
+              "Retry-After": String(retryAfterSeconds),
+            },
+          }
         );
       }
-      await Assignment.deleteMany({ course: courseId }, { session });
-
-      // Delete all lessons in all modules
-      const modules = await Module.find({ course: courseId }, null, { session });
-      for (const mod of modules) {
-        await Lesson.deleteMany({ module: mod._id }, { session });
-      }
-      await Module.deleteMany({ course: courseId }, { session });
-
-      // Delete the course itself
-      await course.deleteOne({ session });
-    });
+      return NextResponse.json({ error: "Course not found" }, { status: 404 });
+    }
 
     return NextResponse.json({ message: "Course permanently deleted" });
   } catch (error) {

@@ -4,21 +4,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { authenticate, requireCsrf, requireVerifiedEmail } from "@/lib/auth";
 import { dbConnect } from "@/lib/db";
-import { Course } from "@/lib/models";
+import { checkOwnedCourseLimit } from "@/lib/courseTrash";
 import { enqueueJob } from "@/lib/queue";
 import { enforceAIRateLimit, addRateLimitHeaders } from "@/lib/ai/rateLimit";
 import { resolveProvider } from "@/lib/ai/utils/providerResolver";
 import { captureException } from "@/lib/logger";
 import { getCorrelationId, CORRELATION_HEADER } from "@/lib/telemetry/correlationId";
 import { ErrorCodes } from "@/lib/telemetry/errorCodes";
-import type { SubscriptionTier } from "@/lib/auth/types";
 import { aiSelectionSchema } from "@/lib/validation/aiSchemas";
-
-const MAX_GENERATED_COURSES: Record<SubscriptionTier, number> = {
-  free: 5,
-  plus: Infinity,
-  admin: Infinity,
-};
 
 const generateCourseSchema = aiSelectionSchema.safeExtend({
   topic: courseTopicSchema,
@@ -65,18 +58,16 @@ export async function POST(request: NextRequest) {
 
     const subTier =
       user.role === "admin" ? ("admin" as const) : user.subscriptionTier;
-    const maxCourses = MAX_GENERATED_COURSES[subTier];
-
-    if (isFinite(maxCourses)) {
-      const courseCount = await Course.countDocuments({ owner: user.userId });
-      if (courseCount >= maxCourses) {
-        return NextResponse.json(
-          {
-            error: `You've reached the maximum of ${maxCourses} generated courses. Delete a course to create a new one.`,
-          },
-          { status: 429 }
-        );
-      }
+    const limitCheck = await checkOwnedCourseLimit(
+      user.userId,
+      subTier,
+      "generate"
+    );
+    if (!limitCheck.allowed) {
+      return NextResponse.json(
+        { error: limitCheck.error },
+        { status: 429 }
+      );
     }
     const rateCheck = await enforceAIRateLimit(
       user.userId,

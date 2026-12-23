@@ -24,7 +24,6 @@ import {
   POST,
   DELETE,
 } from "@/app/api/courses/[id]/assignments/[assignmentId]/files/route";
-import { DELETE as DELETE_ASSIGNMENT } from "@/app/api/courses/[id]/assignments/[assignmentId]/route";
 import { POST as SUBMIT_ASSIGNMENT } from "@/app/api/courses/[id]/assignments/[assignmentId]/submissions/route";
 import { GET as SERVE_FILE } from "@/app/api/files/[...path]/route";
 import { Assignment, Submission } from "@/lib/models";
@@ -1107,90 +1106,8 @@ describe("/api/courses/[id]/assignments/[assignmentId]/files", () => {
     expect(existsSync(path.join(subDir, uploadedFile.filename))).toBe(true);
   });
 
-  it("removes stored submission files when deleting an assignment and retains DB records if storage cleanup fails", async () => {
-    const { user: instructor, token: instructorToken } = await createTestUser();
-    const { user: student, token: studentToken } = await createTestUser();
-    const { course } = await createTestCourse(instructor._id, { isPublished: true });
-    await createTestEnrollment(course._id, student._id);
-    const { assignment } = await createTestAssignment(course._id, {
-      assignmentType: "project",
-      isPublished: true,
-    });
-
-    const uploadRes = await POST(
-      buildUploadRequest(
-        course._id.toString(),
-        assignment._id.toString(),
-        new File(["assignment artifact"], "artifact.txt", { type: "text/plain" }),
-        { token: studentToken }
-      ),
-      {
-        params: Promise.resolve({
-          id: course._id.toString(),
-          assignmentId: assignment._id.toString(),
-        }),
-      }
-    );
-    expect(uploadRes.status).toBe(200);
-
-    const submission = await Submission.findOne({
-      assignment: assignment._id,
-      student: student._id,
-    });
-    const subDir = path.join(SUBMISSIONS_DIR, submission!._id.toString());
-    createdPaths.push(subDir);
-    expect(existsSync(subDir)).toBe(true);
-
-    // First simulate a storage failure during assignment deletion -> DB records kept for retry
-    const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
-    setStorageForTesting({
-      upload: jest.fn(),
-      download: jest.fn(),
-      delete: jest.fn(),
-      deletePrefix: jest.fn().mockRejectedValue(new Error("Storage outage")),
-    });
-
-    const failedDeleteRes = await DELETE_ASSIGNMENT(
-      buildRequest(
-        "DELETE",
-        `/api/courses/${course._id}/assignments/${assignment._id}`,
-        { token: instructorToken }
-      ),
-      {
-        params: Promise.resolve({
-          id: course._id.toString(),
-          assignmentId: assignment._id.toString(),
-        }),
-      }
-    );
-    expect(failedDeleteRes.status).toBe(500);
-    expect(errorSpy).toHaveBeenCalled();
-    expect(await Assignment.findById(assignment._id)).not.toBeNull();
-    expect(await Submission.findById(submission!._id)).not.toBeNull();
-
-    // Retry with working local storage -> removes both files on disk and DB records
-    resetStorage();
-    const deleteRes = await DELETE_ASSIGNMENT(
-      buildRequest(
-        "DELETE",
-        `/api/courses/${course._id}/assignments/${assignment._id}`,
-        { token: instructorToken }
-      ),
-      {
-        params: Promise.resolve({
-          id: course._id.toString(),
-          assignmentId: assignment._id.toString(),
-        }),
-      }
-    );
-    expect(deleteRes.status).toBe(200);
-    expect(existsSync(subDir)).toBe(false);
-    expect(await Assignment.findById(assignment._id)).toBeNull();
-    expect(await Submission.findById(submission!._id)).toBeNull();
-  });
-
   async function setupProject() {
-    const { user: instructor, token: instructorToken } = await createTestUser();
+    const { user: instructor } = await createTestUser();
     const { user: student, token: studentToken } = await createTestUser();
     const { course } = await createTestCourse(instructor._id, { isPublished: true });
     await createTestEnrollment(course._id, student._id);
@@ -1204,7 +1121,7 @@ describe("/api/courses/[id]/assignments/[assignmentId]/files", () => {
         assignmentId: assignment._id.toString(),
       }),
     });
-    return { course, assignment, student, studentToken, instructorToken, params };
+    return { course, assignment, student, studentToken, params };
   }
 
   it("does not let a student reopen a submitted project to unlock its files", async () => {
@@ -1274,35 +1191,5 @@ describe("/api/courses/[id]/assignments/[assignmentId]/files", () => {
     expect(stored.size).toBe(0);
     const submission = await Submission.findOne({ assignment: assignment._id });
     expect(submission?.files).toHaveLength(0);
-  });
-
-  it("sweeps storage again after deleting an assignment to catch late uploads", async () => {
-    const { assignment, student, instructorToken, course, params } = await setupProject();
-    const submission = await Submission.create({
-      assignment: assignment._id,
-      student: student._id,
-    });
-    const deletePrefix = jest.fn().mockResolvedValue(undefined);
-    setStorageForTesting({
-      upload: jest.fn(),
-      download: jest.fn(),
-      delete: jest.fn(),
-      deletePrefix,
-    });
-
-    const res = await DELETE_ASSIGNMENT(
-      buildRequest(
-        "DELETE",
-        `/api/courses/${course._id}/assignments/${assignment._id}`,
-        { token: instructorToken }
-      ),
-      params()
-    );
-
-    expect(res.status).toBe(200);
-    expect(deletePrefix.mock.calls).toEqual([
-      [`submissions/${submission._id}`],
-      [`submissions/${submission._id}`],
-    ]);
   });
 });

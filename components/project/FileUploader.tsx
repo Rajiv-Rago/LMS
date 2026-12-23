@@ -87,6 +87,13 @@ export default function FileUploader({
         xhr.onload = () => {
           if (xhr.status >= 200 && xhr.status < 300) {
             resolve();
+          } else if (xhr.status === 413) {
+            // Sent by the host, so the body may not be JSON
+            reject(
+              new Error(
+                "This upload is too large for the server. Try smaller files, or upload them one at a time."
+              )
+            );
           } else {
             try {
               const response = JSON.parse(xhr.responseText);

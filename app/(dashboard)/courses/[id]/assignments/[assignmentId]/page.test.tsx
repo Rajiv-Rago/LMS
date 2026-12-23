@@ -26,7 +26,8 @@ describe("Assignment page submit payload", () => {
   async function submit(
     assignment: Record<string, unknown>,
     submission: Record<string, unknown> | null,
-    buttonName: string
+    buttonName: string,
+    url?: string
   ) {
     const fetchMock = jest.fn(async (_url: unknown, init?: RequestInit) => ({
       ok: true,
@@ -58,6 +59,11 @@ describe("Assignment page submit payload", () => {
         </Suspense>
       );
     });
+    if (url) {
+      fireEvent.change(screen.getByPlaceholderText("https://..."), {
+        target: { value: url },
+      });
+    }
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: buttonName }));
     });
@@ -86,5 +92,20 @@ describe("Assignment page submit payload", () => {
     const body = await submit({ submissionType: "url" }, null, "Submit");
 
     expect(body).toEqual({ status: "submitted", content: "", url: "" });
+  });
+
+  it("gives a file assignment the URL field it asks for, and submits it", async () => {
+    const body = await submit(
+      { submissionType: "file" },
+      null,
+      "Submit",
+      "https://example.com/work.zip"
+    );
+
+    expect(body).toEqual({
+      status: "submitted",
+      content: "",
+      url: "https://example.com/work.zip",
+    });
   });
 });

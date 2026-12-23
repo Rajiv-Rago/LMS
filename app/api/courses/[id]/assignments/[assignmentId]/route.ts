@@ -284,30 +284,26 @@ export async function DELETE(
       );
     }
 
-    const findSubmissionIds = async () => {
+    let submissionIds: string[] = [];
+    await withTransaction(async (session) => {
       const docs = await Submission.find({ assignment: assignmentId }, { _id: 1 })
         .setOptions({ includeSoftDeleted: true })
+        .session(session ?? null)
         .lean();
-      return docs.map((s) => s._id.toString());
-    };
-
-    // Files go first, so a storage failure keeps the records for a retry
-    await deleteSubmissionFiles(await findSubmissionIds());
-    const lateIds = await findSubmissionIds();
-
-    await withTransaction(async (session) => {
+      submissionIds = docs.map((s) => s._id.toString());
       await Submission.deleteMany({ assignment: assignmentId }, { session });
       await assignment.deleteOne({ session });
     });
 
-    // Catch uploads that landed while the records still existed
+    // Only after the commit: a stray file is harmless, a record whose file is
+    // gone is not. The assignment is deleted even if this fails.
     try {
-      await deleteSubmissionFiles(lateIds);
+      await deleteSubmissionFiles(submissionIds);
     } catch (error) {
       captureException(error, {
-        operation: "Delete assignment late file cleanup",
+        operation: "Delete assignment file cleanup",
         assignmentId,
-        submissionIds: lateIds,
+        submissionIds,
       });
     }
 

@@ -493,6 +493,31 @@ describe("lib/submissionFiles helpers", () => {
     expect(deletePrefix).not.toHaveBeenCalled();
   });
 
+  it("deleteSubmissionFiles deletes 10 at a time and reports every failure", async () => {
+    const ids = Array.from({ length: 25 }, (_, i) => i.toString(16).padStart(24, "0"));
+    let running = 0;
+    let peak = 0;
+    const deletePrefix = jest.fn(async (prefix: string) => {
+      peak = Math.max(peak, ++running);
+      await new Promise((resolve) => setImmediate(resolve));
+      running--;
+      if (prefix.endsWith(ids[3]) || prefix.endsWith(ids[20])) throw new Error("no");
+    });
+
+    const result = deleteSubmissionFiles(ids, {
+      upload: jest.fn(),
+      download: jest.fn(),
+      delete: jest.fn(),
+      deletePrefix,
+    });
+
+    await expect(result).rejects.toThrow(
+      new RegExp(`2 submission.*${ids[3]}.*${ids[20]}`)
+    );
+    expect(deletePrefix).toHaveBeenCalledTimes(25);
+    expect(peak).toBe(10);
+  });
+
   it("deleteSubmissionFiles throws if storage deletion fails so callers can retry", async () => {
     const mockStorage = {
       upload: jest.fn(),

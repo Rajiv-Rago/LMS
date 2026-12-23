@@ -59,10 +59,16 @@ export function buildSubmissionFileUrl(
   return `/api/files/${key}`;
 }
 
+const DELETE_CONCURRENCY = 10;
+
 /**
  * Deletes all stored files for the given submission IDs through lib/storage.
- * Reusable by both assignment deletion and future course-trash purging.
- * Throws if any submission prefix fails to delete so callers can retain DB records and retry.
+ * Every ID is validated first, and every one is attempted even if some fail;
+ * the error then names all that failed.
+ *
+ * Assignment deletion calls this after its database delete has committed and
+ * only logs a failure. A purge that calls it before deleting records can rely
+ * on the throw to keep them and retry.
  */
 export async function deleteSubmissionFiles(
   submissionIds: Iterable<string | { toString(): string }>,
@@ -85,19 +91,27 @@ export async function deleteSubmissionFiles(
   const targetStorage = storage ?? getStorage();
 
   const failures: Array<{ prefix: string; error: unknown }> = [];
-  for (const prefix of prefixes) {
-    try {
-      await targetStorage.deletePrefix(prefix);
-    } catch (error) {
-      failures.push({ prefix, error });
+  const pending = prefixes.values();
+  // The workers share one iterator, so each prefix is taken once
+  const worker = async () => {
+    for (const prefix of pending) {
+      try {
+        await targetStorage.deletePrefix(prefix);
+      } catch (error) {
+        failures.push({ prefix, error });
+      }
     }
-  }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(DELETE_CONCURRENCY, prefixes.length) }, worker)
+  );
 
   if (failures.length > 0) {
-    const firstError = failures[0].error;
-    const message = `Failed to delete stored files for ${failures.length} submission(s)`;
-    const err = new Error(message, { cause: firstError });
-    throw err;
+    const names = failures.map((f) => f.prefix).join(", ");
+    throw new Error(
+      `Failed to delete stored files for ${failures.length} submission(s): ${names}`,
+      { cause: new AggregateError(failures.map((f) => f.error)) }
+    );
   }
 }
 

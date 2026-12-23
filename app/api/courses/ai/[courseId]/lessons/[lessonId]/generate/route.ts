@@ -13,12 +13,17 @@ import { LessonContentGeneratorService } from "@/lib/ai/services/lessonContentGe
 import { extractTargetLevel, extractComplexity } from "@/lib/ai/utils/promptUtils";
 import { enforceAIRateLimit } from "@/lib/ai/rateLimit";
 import { logAIGeneration } from "@/lib/utils/aiGenerationLogger";
-import { markModuleCompletedIfReady } from "@/lib/utils/moduleStatusUpdater";
+import { recalculateModuleStatus } from "@/lib/utils/moduleStatusUpdater";
 import { captureException } from "@/lib/logger";
 import { getCorrelationId, CORRELATION_HEADER } from "@/lib/telemetry/correlationId";
 import { ErrorCodes } from "@/lib/telemetry/errorCodes";
 import { AIProviderError } from "@/lib/ai/errors";
-import { availableLessonGenerationFilter } from "@/lib/utils/lessonGeneration";
+import {
+  LESSON_STREAM_TIMEOUT_MS,
+  availableLessonGenerationFilter,
+  validateGeneratedLessonContent,
+  wasLessonPreviouslyCompleted,
+} from "@/lib/utils/lessonGeneration";
 
 export const maxDuration = 120;
 
@@ -135,32 +140,6 @@ export async function POST(
       );
     }
 
-    // Atomic check-and-set to prevent concurrent generation
-    const claimed = await Lesson.findOneAndUpdate(
-      { _id: lessonId, ...availableLessonGenerationFilter(), $and: [{ $or: [{ resourceRefreshStartedAt: null }, { resourceRefreshStartedAt: { $lt: new Date(Date.now() - 120000) } }] }] },
-      {
-        $set: {
-          generationStatus: "generating",
-          generationConfig: { provider: resolved.provider, model: resolved.model },
-          ...(lesson.content
-            ? { previousContent: lesson.content, previousKeyTakeaways: lesson.keyTakeaways || [], previousSources: lesson.sources || [], previousLearningResources: lesson.learningResources || [] }
-            : {}),
-        },
-      },
-      { new: true }
-    );
-
-    if (!claimed) {
-      return NextResponse.json(
-        { error: "Lesson is already being generated" },
-        { status: 409 }
-      );
-    }
-
-    // A late/disconnected request must never overwrite a newer retry or edit.
-    const claimFilter = { _id: lessonId, generationStatus: "generating", updatedAt: claimed.updatedAt };
-    const releaseClaim = () => Lesson.updateOne(claimFilter, { $set: { generationStatus: "failed" } });
-
     const targetLevel = extractTargetLevel(course.syllabusPrompt);
 
     const previousLessons = await Lesson.find({
@@ -179,12 +158,79 @@ export async function POST(
       previousLessonsSummary = previousLessonsSummary.slice(-MAX_SUMMARY_LENGTH);
     }
 
+    // Atomic check-and-set to prevent concurrent generation.
+    // Do NOT overwrite generationConfig or Undo snapshots until new content is validated and saved,
+    // so failed, timed-out or aborted regenerations leave a completed lesson intact.
+    const claimTimestamp = new Date();
+    const previousLesson = await Lesson.findOneAndUpdate(
+      {
+        _id: lessonId,
+        ...availableLessonGenerationFilter(claimTimestamp.getTime()),
+        $and: [
+          {
+            $or: [
+              { resourceRefreshStartedAt: null },
+              { resourceRefreshStartedAt: { $lt: new Date(claimTimestamp.getTime() - 120000) } },
+            ],
+          },
+        ],
+      },
+      {
+        $set: {
+          generationStatus: "generating",
+          updatedAt: claimTimestamp,
+        },
+      },
+      { new: false, timestamps: false }
+    );
+
+    if (!previousLesson) {
+      return NextResponse.json(
+        { error: "Lesson is already being generated" },
+        { status: 409 }
+      );
+    }
+
+    const wasCompleted = wasLessonPreviouslyCompleted(previousLesson);
+    const fallbackStatus = wasCompleted ? "completed" : "failed";
+
+    // A late/disconnected request must never overwrite a newer retry or edit.
+    const claimFilter = {
+      _id: lessonId,
+      generationStatus: "generating",
+      updatedAt: claimTimestamp,
+    };
+    const releaseClaim = async () => {
+      const res = await Lesson.updateOne(claimFilter, {
+        $set: { generationStatus: fallbackStatus },
+      });
+      if (res.modifiedCount > 0 && !wasCompleted) {
+        await recalculateModuleStatus(courseModule._id.toString()).catch(() => {});
+      }
+      return res;
+    };
+
+    if (request.signal.aborted) {
+      await releaseClaim().catch(() => {});
+      return new Response(null, { status: 499 });
+    }
+
     const encoder = new TextEncoder();
     let closed = false;
     const startTime = Date.now();
 
     const stream = new ReadableStream({
       async start(controller) {
+        const closeController = () => {
+          if (closed) return;
+          closed = true;
+          try {
+            controller.close();
+          } catch {
+            // already closed
+          }
+        };
+
         const send = (event: string, data: unknown) => {
           if (closed) return;
           try {
@@ -194,18 +240,39 @@ export async function POST(
           }
         };
 
+        const onAbort = () => {
+          closed = true;
+          void releaseClaim().catch(() => {});
+          try {
+            controller.close();
+          } catch {
+            // already closed
+          }
+        };
+
+        request.signal.addEventListener("abort", onAbort, { once: true });
+
         // Finish cleanly before Vercel's hard runtime cutoff, which does not run
         // catch/finally handlers and would otherwise leave the lesson locked.
         const deadline = setTimeout(() => {
-          send("error", {
-            message: "Lesson generation timed out. Please retry.",
-            isTransient: true,
-            correlationId,
-          });
-          void releaseClaim().catch(() => {});
-          if (!closed) controller.close();
-          closed = true;
-        }, 105_000);
+          void (async () => {
+            send("error", {
+              message: "Lesson generation timed out. Please retry.",
+              isTransient: true,
+              correlationId,
+            });
+            closed = true;
+            await releaseClaim().catch(() => {});
+            try {
+              controller.close();
+            } catch {
+              // already closed
+            }
+          })();
+        }, LESSON_STREAM_TIMEOUT_MS);
+
+        let aiSucceeded = false;
+        let completedSaved = false;
 
         try {
           const lessonService = new LessonContentGeneratorService({
@@ -225,7 +292,7 @@ export async function POST(
             courseDepth: extractComplexity(course.syllabusPrompt),
             learnerProfile: course.learnerProfile,
             feedback: validation.data.feedback || undefined,
-            previousContent: validation.data.feedback ? lesson.content : undefined,
+            previousContent: validation.data.feedback ? previousLesson.content : undefined,
             tier: (reqTier as AITier) || undefined,
           }, course.references ?? []);
 
@@ -235,23 +302,44 @@ export async function POST(
             if (event.type === "chunk") {
               send("chunk", { text: event.text });
             } else if (event.type === "complete") {
-              if (!event.content.trim()) throw new Error("AI returned empty lesson content");
-              const saved = await Lesson.updateOne(claimFilter, { $set: {
+              const validated = validateGeneratedLessonContent({
                 content: event.content,
                 keyTakeaways: event.keyTakeaways,
+              });
+              aiSucceeded = true;
+
+              const updateFields: Record<string, unknown> = {
+                content: validated.content,
+                keyTakeaways: validated.keyTakeaways,
                 sources: event.sources || [],
                 learningResources: event.learningResources || [],
                 generationStatus: "completed",
-              } }, { runValidators: true });
-              if (!saved.matchedCount) throw new Error("Lesson generation was interrupted; please retry");
+                generationConfig: { provider: resolved.provider, model: resolved.model },
+              };
+              if (previousLesson.content) {
+                updateFields.previousContent = previousLesson.content;
+                updateFields.previousKeyTakeaways = previousLesson.keyTakeaways || [];
+                updateFields.previousSources = previousLesson.sources || [];
+                updateFields.previousLearningResources = previousLesson.learningResources || [];
+              }
+
+              const saved = await Lesson.updateOne(
+                claimFilter,
+                { $set: updateFields },
+                { runValidators: true }
+              );
+              if (!saved.matchedCount) {
+                throw new Error("Lesson generation was interrupted; please retry");
+              }
+              completedSaved = true;
 
               send("done", {
-                keyTakeaways: event.keyTakeaways,
+                keyTakeaways: validated.keyTakeaways,
                 sources: event.sources || [],
                 learningResources: event.learningResources || [],
               });
 
-              after(async () => {
+              const runPostCompletion = async () => {
                 try {
                   await logAIGeneration({
                     user: user.userId,
@@ -262,7 +350,7 @@ export async function POST(
                     provider: resolved.provider,
                     model: resolved.model || "default",
                     prompt: `Generate content for lesson: ${lesson.title}\nOutline: ${lesson.lessonOutline}`,
-                    response: event.content.substring(0, 5000),
+                    response: validated.content.substring(0, 5000),
                     tokenUsage: event.usage,
                     status: "completed",
                     durationMs: Date.now() - startTime,
@@ -272,11 +360,17 @@ export async function POST(
                 }
 
                 try {
-                  await markModuleCompletedIfReady(courseModule._id.toString());
+                  await recalculateModuleStatus(courseModule._id.toString());
                 } catch (e) {
-                  captureException(e, { operation: "mark-module-completed" });
+                  captureException(e, { operation: "recalculate-module-status" });
                 }
-              });
+              };
+
+              try {
+                after(runPostCompletion);
+              } catch {
+                await runPostCompletion();
+              }
             }
           }
         } catch (error) {
@@ -291,6 +385,26 @@ export async function POST(
             // best effort
           }
 
+          if (!aiSucceeded) {
+            try {
+              await logAIGeneration({
+                user: user.userId,
+                course: courseId,
+                module: courseModule._id.toString(),
+                lesson: lessonId,
+                generationType: "lesson_content",
+                provider: resolved.provider,
+                model: resolved.model || "default",
+                prompt: `Generate content for lesson: ${lesson.title}`,
+                status: "failed",
+                error: error instanceof Error ? error.message : "Unknown error",
+                durationMs: Date.now() - startTime,
+              });
+            } catch (logErr) {
+              captureException(logErr, { operation: "log-ai-generation-failure" });
+            }
+          }
+
           const isAIError = error instanceof AIProviderError;
           send("error", {
             code: isAIError ? error.errorCode : ErrorCodes.AI_UNKNOWN,
@@ -302,18 +416,14 @@ export async function POST(
           });
         } finally {
           clearTimeout(deadline);
+          request.signal.removeEventListener("abort", onAbort);
           // Also covers a stream that ends without a completion event.
-          await releaseClaim().catch(() => {});
-          if (!closed) {
-            controller.close();
+          if (!completedSaved) {
+            await releaseClaim().catch(() => {});
           }
+          closeController();
         }
       },
-    });
-
-    request.signal.addEventListener("abort", () => {
-      closed = true;
-      void releaseClaim().catch(() => {});
     });
 
     const headers = new Headers({

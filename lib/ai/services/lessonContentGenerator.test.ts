@@ -203,4 +203,53 @@ describe("learning recommendations in generation", () => {
     const service = new LessonContentGeneratorService({ provider: "openai", apiKey: "test" });
     expect((await service.generateLessonContent(request)).content.learningResources).toEqual([]);
   });
+
+  it.each([
+    ["whitespace content", JSON.stringify({ content: "   ", keyTakeaways: [] })],
+    ["non-string takeaway", JSON.stringify({ content: "Body", keyTakeaways: [42] })],
+    ["blank takeaway", JSON.stringify({ content: "Body", keyTakeaways: ["   "] })],
+    ["overlong takeaway", JSON.stringify({ content: "Body", keyTakeaways: ["x".repeat(501)] })],
+    [
+      "too many takeaways",
+      JSON.stringify({
+        content: "Body",
+        keyTakeaways: Array.from({ length: 21 }, (_, i) => `Point ${i}`),
+      }),
+    ],
+  ])("rejects invalid JSON lesson output: %s", async (_label, content) => {
+    mockGenerateText.mockResolvedValueOnce({ content, finishReason: "stop" });
+    const service = new LessonContentGeneratorService({ provider: "openai", apiKey: "test" });
+    await expect(service.generateLessonContent(request)).rejects.toThrow(
+      "Invalid lesson content structure"
+    );
+  });
+
+  it("trims valid JSON lesson content and takeaways", async () => {
+    mockGenerateText.mockResolvedValueOnce({
+      content: JSON.stringify({
+        content: "  Lesson body  ",
+        keyTakeaways: ["  First point  ", "Second point"],
+      }),
+      finishReason: "stop",
+    });
+    const service = new LessonContentGeneratorService({ provider: "openai", apiKey: "test" });
+    const result = await service.generateLessonContent(request);
+    expect(result.content.content).toBe("Lesson body");
+    expect(result.content.keyTakeaways).toEqual(["First point", "Second point"]);
+  });
+
+  it.each([
+    ["whitespace-only stream", "   \n\t  "],
+    ["takeaways without body", "## Key Takeaways\n- Only takeaway"],
+    ["overlong streamed takeaway", `Valid body\n\n## Key Takeaways\n- ${"a".repeat(501)}`],
+  ])("rejects invalid streamed lesson output: %s", async (_label, streamedText) => {
+    mockGenerateText.mockResolvedValueOnce({ content: streamedText });
+    const service = new LessonContentGeneratorService({ provider: "openai", apiKey: "test" });
+    const consume = async () => {
+      for await (const event of service.streamLessonContent(request)) {
+        void event;
+      }
+    };
+    await expect(consume()).rejects.toThrow("Invalid lesson content structure");
+  });
 });

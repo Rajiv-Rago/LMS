@@ -10,6 +10,8 @@ import { generateContentSchema } from "@/lib/validation/aiSchemas";
 import { enqueueJob } from "@/lib/queue";
 import { enforceAIRateLimit, addRateLimitHeaders } from "@/lib/ai/rateLimit";
 import { captureException } from "@/lib/logger";
+import { pendingLessonGenerationFilter } from "@/lib/utils/lessonGeneration";
+import { recalculateModuleStatus } from "@/lib/utils/moduleStatusUpdater";
 
 export async function POST(
   request: NextRequest,
@@ -75,19 +77,42 @@ export async function POST(
       });
     }
 
-    // Count total lessons across all eligible modules to determine credit cost
+    // Count only lessons that will actually be generated across eligible modules
+    const now = Date.now();
     const eligibleModuleIds = eligibleModules.map((m) => m._id);
-    const totalLessonCount = await Lesson.countDocuments({
-      module: { $in: eligibleModuleIds },
-    });
-    const creditCost = Math.max(totalLessonCount, 1);
+    const [totalLessonCount, pendingLessons] = await Promise.all([
+      Lesson.countDocuments({ module: { $in: eligibleModuleIds } }),
+      Lesson.find(
+        {
+          module: { $in: eligibleModuleIds },
+          ...pendingLessonGenerationFilter(now),
+        },
+        { module: 1 }
+      ).lean(),
+    ]);
 
-    // Rate limit check — costs 1 credit per lesson across all eligible modules
-    const subTier = user.role === "admin" ? "admin" as const : user.subscriptionTier;
-    const rateCheck = await enforceAIRateLimit(user.userId, subTier, "credits", creditCost);
-    if (rateCheck.blocked) return rateCheck.response;
+    const pendingModuleIds = new Set(
+      pendingLessons.map((l) => l.module.toString())
+    );
+    const modulesToEnqueue = eligibleModules.filter((m) =>
+      pendingModuleIds.has(m._id.toString())
+    );
+    const modulesToSync = eligibleModules.filter(
+      (m) => !pendingModuleIds.has(m._id.toString())
+    );
+    const creditCost = pendingLessons.length;
 
-    // Fail fast: verify provider before enqueueing any jobs
+    if (totalLessonCount > 0 && creditCost === 0) {
+      await Promise.all(
+        eligibleModules.map((m) => recalculateModuleStatus(m._id.toString()))
+      );
+      return NextResponse.json({
+        jobs: [],
+        message: "All modules already completed or generating",
+      });
+    }
+
+    // Fail fast: verify provider before charging credits or enqueueing jobs
     const { tier: reqTier, provider: reqProvider, model: reqModel } = validation.data;
     const userPreferences = (reqTier || reqProvider) ? undefined : await getUserAIPreferences(user.userId);
 
@@ -114,9 +139,27 @@ export async function POST(
       );
     }
 
-    // Enqueue a job for each eligible module
+    if (creditCost === 0) {
+      return NextResponse.json({
+        jobs: [],
+        message: "No lessons to generate",
+      });
+    }
+
+    // Rate limit check — costs 1 credit per pending lesson across eligible modules
+    const subTier = user.role === "admin" ? "admin" as const : user.subscriptionTier;
+    const rateCheck = await enforceAIRateLimit(user.userId, subTier, "credits", creditCost);
+    if (rateCheck.blocked) return rateCheck.response;
+
+    if (modulesToSync.length > 0) {
+      await Promise.all(
+        modulesToSync.map((m) => recalculateModuleStatus(m._id.toString()))
+      );
+    }
+
+    // Enqueue a job for each module with pending lessons
     const jobs = [];
-    for (const mod of eligibleModules) {
+    for (const mod of modulesToEnqueue) {
       const jobId = await enqueueJob({
         type: "ai.generate-module-content",
         data: {

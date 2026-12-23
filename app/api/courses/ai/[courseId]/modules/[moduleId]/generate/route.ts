@@ -10,6 +10,11 @@ import { generateContentSchema } from "@/lib/validation/aiSchemas";
 import { enqueueJob } from "@/lib/queue";
 import { enforceAIRateLimit, addRateLimitHeaders } from "@/lib/ai/rateLimit";
 import { captureException } from "@/lib/logger";
+import {
+  LESSON_GENERATION_LEASE_MS,
+  pendingLessonGenerationFilter,
+} from "@/lib/utils/lessonGeneration";
+import { recalculateModuleStatus } from "@/lib/utils/moduleStatusUpdater";
 
 export async function POST(
   request: NextRequest,
@@ -74,16 +79,43 @@ export async function POST(
       return NextResponse.json({ error: "Module not found" }, { status: 404 });
     }
 
-    // Count lessons in this module to determine credit cost
-    const lessonCount = await Lesson.countDocuments({ module: moduleId });
-    const creditCost = Math.max(lessonCount, 1);
+    // Determine which lessons will actually be generated (consistent with the worker)
+    const now = Date.now();
+    const leaseCutoff = new Date(now - LESSON_GENERATION_LEASE_MS);
+    const [totalLessonCount, pendingLessonCount, activeGeneratingCount] =
+      await Promise.all([
+        Lesson.countDocuments({ module: moduleId }),
+        Lesson.countDocuments({
+          module: moduleId,
+          ...pendingLessonGenerationFilter(now),
+        }),
+        Lesson.countDocuments({
+          module: moduleId,
+          generationStatus: "generating",
+          $or: [{ updatedAt: { $gt: leaseCutoff } }, { updatedAt: null }],
+        }),
+      ]);
 
-    // Rate limit check — costs 1 credit per lesson in the module
-    const subTier = user.role === "admin" ? "admin" as const : user.subscriptionTier;
-    const rateCheck = await enforceAIRateLimit(user.userId, subTier, "credits", creditCost);
-    if (rateCheck.blocked) return rateCheck.response;
+    if (totalLessonCount > 0 && pendingLessonCount === 0) {
+      if (activeGeneratingCount > 0) {
+        return NextResponse.json(
+          { error: "Module lessons are already being generated" },
+          { status: 409 }
+        );
+      }
 
-    // Fail fast: verify provider
+      if (courseModule.contentStatus !== "completed") {
+        await recalculateModuleStatus(moduleId);
+      }
+
+      return NextResponse.json({
+        message: "All lessons in this module are already completed",
+        alreadyCompleted: true,
+        pendingLessons: 0,
+      });
+    }
+
+    // Fail fast: verify provider before charging credits
     const { tier: reqTier, provider: reqProvider, model: reqModel } = validation.data;
     const userPreferences = (reqTier || reqProvider) ? undefined : await getUserAIPreferences(user.userId);
 
@@ -109,6 +141,24 @@ export async function POST(
         { status: 503 }
       );
     }
+
+    if (pendingLessonCount === 0) {
+      return NextResponse.json({
+        message: "No lessons to generate in this module",
+        alreadyCompleted: false,
+        pendingLessons: 0,
+      });
+    }
+
+    // Rate limit check — costs 1 credit per lesson that will be generated
+    const subTier = user.role === "admin" ? "admin" as const : user.subscriptionTier;
+    const rateCheck = await enforceAIRateLimit(
+      user.userId,
+      subTier,
+      "credits",
+      pendingLessonCount
+    );
+    if (rateCheck.blocked) return rateCheck.response;
 
     const jobId = await enqueueJob({
       type: "ai.generate-module-content",

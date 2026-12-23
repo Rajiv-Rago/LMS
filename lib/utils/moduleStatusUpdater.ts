@@ -1,20 +1,41 @@
 import { Module, Lesson } from "@/lib/models";
+import { LESSON_GENERATION_LEASE_MS } from "@/lib/utils/lessonGeneration";
 
 export type ModuleContentStatus = "skeleton" | "generating" | "completed" | "failed";
 
 /**
  * Calculates the content status for a module based on its lessons' generation status.
+ * Treats expired "generating" leases without saved content as failed and expired
+ * leases with previously saved content as completed so a crashed request cannot
+ * leave a module permanently stuck in "generating".
  *
  * @param moduleId - The module ID to check
+ * @param now - Optional reference timestamp for lease expiration checks
  * @returns The calculated status based on lesson states
  */
 export async function calculateModuleStatus(
-  moduleId: string
+  moduleId: string,
+  now = Date.now()
 ): Promise<ModuleContentStatus> {
+  const leaseCutoff = new Date(now - LESSON_GENERATION_LEASE_MS);
   const [failedCount, skeletonCount, generatingCount] = await Promise.all([
-    Lesson.countDocuments({ module: moduleId, generationStatus: "failed" }),
+    Lesson.countDocuments({
+      module: moduleId,
+      $or: [
+        { generationStatus: "failed" },
+        {
+          generationStatus: "generating",
+          updatedAt: { $lte: leaseCutoff },
+          content: { $in: ["", null] },
+        },
+      ],
+    }),
     Lesson.countDocuments({ module: moduleId, generationStatus: "skeleton" }),
-    Lesson.countDocuments({ module: moduleId, generationStatus: "generating" }),
+    Lesson.countDocuments({
+      module: moduleId,
+      generationStatus: "generating",
+      $or: [{ updatedAt: { $gt: leaseCutoff } }, { updatedAt: null }],
+    }),
   ]);
 
   if (failedCount > 0) return "failed";

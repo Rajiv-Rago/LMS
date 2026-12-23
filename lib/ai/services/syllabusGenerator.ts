@@ -51,6 +51,55 @@ export interface SyllabusGeneratorConfig {
   model?: string;
 }
 
+const titleSchema = z
+  .string()
+  .trim()
+  .min(1, "Title must be non-empty")
+  .max(200, "Title cannot exceed 200 characters");
+
+const orderSchema = z.number().int().nonnegative().optional();
+
+const syllabusLessonSchema = z.object({
+  title: titleSchema,
+  outline: z
+    .string()
+    .trim()
+    .min(1, "Lesson outline must be non-empty")
+    .max(2000, "Lesson outline cannot exceed 2000 characters"),
+  order: orderSchema,
+  contentType: z.enum(["text", "video"]).optional(),
+  videoSearchQuery: z
+    .string()
+    .trim()
+    .max(2000, "Video search query cannot exceed 2000 characters")
+    .optional(),
+});
+
+const syllabusModuleSchema = z.object({
+  title: titleSchema,
+  description: z
+    .string()
+    .trim()
+    .max(2000, "Module description cannot exceed 2000 characters")
+    .default(""),
+  order: orderSchema,
+  lessons: z
+    .array(syllabusLessonSchema)
+    .min(1, "Each module must contain at least one lesson"),
+});
+
+export const generatedSyllabusSchema = z.object({
+  courseTitle: titleSchema,
+  courseDescription: z
+    .string()
+    .trim()
+    .min(1, "Course description must be non-empty")
+    .max(5000, "Course description cannot exceed 5000 characters"),
+  modules: z
+    .array(syllabusModuleSchema)
+    .min(1, "Syllabus must contain at least one module"),
+});
+
 const SYLLABUS_SYSTEM_PROMPT = `You are an expert curriculum designer. Your task is to create a comprehensive course syllabus based on the provided topic and parameters.
 
 IMPORTANT: You must respond ONLY with a valid JSON object. Do not include any markdown formatting, code blocks, or explanatory text.
@@ -208,6 +257,10 @@ Estimated Duration: ${request.estimatedDuration}`;
 
   private parseResponse(content: string): GeneratedSyllabus {
     return parseAIJsonResponse(content, (parsed: unknown) => {
+      if (!parsed || typeof parsed !== "object") {
+        throw new Error("Invalid syllabus structure: missing required fields");
+      }
+
       const data = parsed as Record<string, unknown>;
 
       if (!data.courseTitle || !data.courseDescription || !Array.isArray(data.modules)) {
@@ -215,17 +268,39 @@ Estimated Duration: ${request.estimatedDuration}`;
       }
 
       for (const courseModule of data.modules as Record<string, unknown>[]) {
-        if (!courseModule.title || !Array.isArray(courseModule.lessons)) {
+        if (!courseModule || typeof courseModule !== "object" || !courseModule.title || !Array.isArray(courseModule.lessons)) {
           throw new Error("Invalid module structure: missing title or lessons");
         }
         for (const lesson of courseModule.lessons as Record<string, unknown>[]) {
-          if (!lesson.title || !lesson.outline) {
+          if (!lesson || typeof lesson !== "object" || !lesson.title || !lesson.outline) {
             throw new Error("Invalid lesson structure: missing title or outline");
           }
         }
       }
 
-      return data as unknown as GeneratedSyllabus;
+      const result = generatedSyllabusSchema.safeParse(parsed);
+      if (!result.success) {
+        throw new Error(
+          `Invalid syllabus structure: ${result.error.issues[0]?.message ?? "validation failed"}`
+        );
+      }
+
+      return {
+        courseTitle: result.data.courseTitle,
+        courseDescription: result.data.courseDescription,
+        modules: result.data.modules.map((mod, moduleIndex) => ({
+          title: mod.title,
+          description: mod.description,
+          order: mod.order ?? moduleIndex,
+          lessons: mod.lessons.map((lesson, lessonIndex) => ({
+            title: lesson.title,
+            outline: lesson.outline,
+            order: lesson.order ?? lessonIndex,
+            ...(lesson.contentType !== undefined ? { contentType: lesson.contentType } : {}),
+            ...(lesson.videoSearchQuery !== undefined ? { videoSearchQuery: lesson.videoSearchQuery } : {}),
+          })),
+        })),
+      };
     });
   }
 }

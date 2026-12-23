@@ -7,7 +7,7 @@ import { AIProviderName, AITier } from "@/lib/ai/types";
 import { resolveProvider } from "@/lib/ai/utils/providerResolver";
 import { getUserAIPreferences } from "@/lib/ai/utils/userPreferences";
 import { aiTierSchema, aiProviderSchema } from "@/lib/validation/aiSchemas";
-import { enqueueJob } from "@/lib/queue";
+import { enqueueChargedJob } from "@/lib/queue/enqueueCharged";
 import { enforceAIRateLimit, addRateLimitHeaders } from "@/lib/ai/rateLimit";
 import { captureException } from "@/lib/logger";
 import { getCorrelationId, CORRELATION_HEADER } from "@/lib/telemetry/correlationId";
@@ -45,11 +45,6 @@ export async function POST(request: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
-
-    // Rate limit check
-    const subTier = user.role === "admin" ? "admin" as const : user.subscriptionTier;
-    const rateCheck = await enforceAIRateLimit(user.userId, subTier, "credits");
-    if (rateCheck.blocked) return rateCheck.response;
 
     const body = await request.json();
     const validation = createSyllabusSchema.safeParse(body);
@@ -94,11 +89,16 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const jobId = await enqueueJob({
+    // Charge last, once the request is known to be valid
+    const subTier = user.role === "admin" ? "admin" as const : user.subscriptionTier;
+    const rateCheck = await enforceAIRateLimit(user.userId, subTier, "credits");
+    if (rateCheck.blocked) return rateCheck.response;
+
+    const jobId = await enqueueChargedJob({
       type: "ai.generate-syllabus",
       data: { topic, targetLevel: effectiveLevel, complexity: complexity ?? targetLevel ?? "standard", estimatedDuration, additionalContext, includeVideos, passingScore, knowledgeProfile, learnerProfile, tier, provider, model },
       userId: user.userId,
-    });
+    }, subTier, rateCheck.result);
 
     const jsonResponse = NextResponse.json({ jobId }, { status: 202 });
     jsonResponse.headers.set(CORRELATION_HEADER, correlationId);

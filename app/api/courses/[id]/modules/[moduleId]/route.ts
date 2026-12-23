@@ -6,6 +6,8 @@ import { authenticate, requireCsrf } from "@/lib/auth";
 import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import { captureException } from "@/lib/logger";
+import * as cache from "@/lib/cache";
+import { NON_EDITOR_LESSON_SELECT } from "../lessonVisibility";
 
 const updateModuleSchema = z.object({
   title: z.string().min(1).max(200).optional(),
@@ -35,25 +37,38 @@ export async function GET(
       return NextResponse.json({ error: "Course not found" }, { status: 404 });
     }
 
-    const moduleDoc = await Module.findOne({
-      _id: moduleId,
-      course: id,
-    }).populate("lessons");
+    const perms = await getCoursePermissions(course, user);
 
-    if (!moduleDoc) {
-      return NextResponse.json({ error: "Module not found" }, { status: 404 });
+    if (!perms.canView) {
+      return NextResponse.json({ error: "Course not found" }, { status: 404 });
     }
 
-    const perms = user ? await getCoursePermissions(course, user) : null;
+    const moduleQuery: Record<string, unknown> = {
+      _id: moduleId,
+      course: id,
+    };
+    if (!perms.canEdit) {
+      moduleQuery.isPublished = true;
+    }
 
-    if (!moduleDoc.isPublished && (!perms || !perms.canEdit)) {
+    const moduleDoc = await Module.findOne(moduleQuery).populate(
+      perms.canEdit
+        ? { path: "lessons" }
+        : {
+            path: "lessons",
+            match: { isPublished: true },
+            select: NON_EDITOR_LESSON_SELECT,
+          }
+    );
+
+    if (!moduleDoc) {
       return NextResponse.json({ error: "Module not found" }, { status: 404 });
     }
 
     return NextResponse.json({
       module: moduleDoc,
       permissions: {
-        canEdit: perms?.canEdit || false,
+        canEdit: perms.canEdit,
       },
     });
   } catch (error) {
@@ -122,6 +137,9 @@ export async function PATCH(
     if (isPublished !== undefined) moduleDoc.isPublished = isPublished;
     await moduleDoc.save();
 
+    cache.invalidatePrefix("courses:published");
+    cache.invalidatePrefix("catalog:published");
+
     return NextResponse.json({ module: moduleDoc });
   } catch (error) {
     captureException(error, { operation: "Update module error" });
@@ -180,6 +198,9 @@ export async function DELETE(
       await course.save({ session });
       await moduleDoc.deleteOne({ session });
     });
+
+    cache.invalidatePrefix("courses:published");
+    cache.invalidatePrefix("catalog:published");
 
     return NextResponse.json({ message: "Module deleted successfully" });
   } catch (error) {

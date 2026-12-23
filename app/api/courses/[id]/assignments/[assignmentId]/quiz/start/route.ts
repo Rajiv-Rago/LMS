@@ -8,6 +8,7 @@ import {
   isAttemptValid,
   getRemainingTime,
   shuffleArray,
+  stripQuizQuestionAnswers,
 } from "@/lib/utils/quizGrader";
 import { captureException } from "@/lib/logger";
 
@@ -54,7 +55,7 @@ export async function POST(
       assignmentType: "quiz",
     });
 
-    if (!assignment) {
+    if (!assignment || (!assignment.isPublished && !perms.canEdit)) {
       return NextResponse.json({ error: "Quiz not found" }, { status: 404 });
     }
 
@@ -97,12 +98,7 @@ export async function POST(
           ? shuffleArray(assignment.questions || [])
           : assignment.questions || [];
 
-        const studentQuestions = questions.map((q) => ({
-          id: q.id,
-          question: q.question,
-          options: q.options,
-          points: q.points,
-        }));
+        const studentQuestions = stripQuizQuestionAnswers(questions);
 
         return NextResponse.json({
           attempt: {
@@ -144,12 +140,7 @@ export async function POST(
       ? shuffleArray(assignment.questions || [])
       : assignment.questions || [];
 
-    const studentQuestions = questions.map((q) => ({
-      id: q.id,
-      question: q.question,
-      options: q.options,
-      points: q.points,
-    }));
+    const studentQuestions = stripQuizQuestionAnswers(questions);
 
     return NextResponse.json({
       attempt: {

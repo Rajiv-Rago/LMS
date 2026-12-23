@@ -65,7 +65,7 @@ export default function FileList({
 
     try {
       const res = await fetch(
-        `/api/courses/${courseId}/assignments/${assignmentId}/files?fileId=${fileId}`,
+        `/api/courses/${courseId}/assignments/${assignmentId}/files?fileId=${encodeURIComponent(fileId)}`,
         { method: "DELETE", headers: { "X-Requested-With": "XMLHttpRequest" } }
       );
 
@@ -131,8 +131,7 @@ export default function FileList({
             <div className="flex-1 min-w-0">
               <a
                 href={file.url}
-                target="_blank"
-                rel="noopener noreferrer"
+                download={file.originalName}
                 className="text-sm font-medium text-zinc-900 dark:text-white hover:text-indigo-600 dark:hover:text-indigo-400 truncate block"
               >
                 {file.originalName}

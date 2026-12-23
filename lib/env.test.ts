@@ -1,0 +1,139 @@
+import crypto from "node:crypto";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { validateEnv } from "./env";
+
+const BASE_ENV: NodeJS.ProcessEnv = {
+  MONGODB_URI: "mongodb://localhost:27017/kantigo-test",
+  NODE_ENV: "test",
+};
+
+const EXAMPLE_SECRET = "replace-with-32-byte-random-hex-string";
+const BUILD_PLACEHOLDER_SECRET = "build-only-placeholder-secret-32chars";
+
+describe("validateEnv AUTH_SECRET hardening", () => {
+  it("accepts a cryptographically random 32-byte hex secret", () => {
+    const secret = crypto.randomBytes(32).toString("hex");
+    const parsed = validateEnv({ ...BASE_ENV, AUTH_SECRET: secret });
+
+    expect(parsed.AUTH_SECRET).toBe(secret);
+  });
+
+  it("keeps working with CI and Jest test secrets", () => {
+    for (const secret of [
+      "ci-test-secret-value-for-github-actions-minimum-length",
+      "ci-build-secret-value-for-github-actions-minimum-length",
+      "test-auth-secret-for-jest-runner-32",
+    ]) {
+      expect(validateEnv({ ...BASE_ENV, AUTH_SECRET: secret }).AUTH_SECRET).toBe(
+        secret
+      );
+    }
+  });
+
+  it("rejects the published .env.example placeholder without echoing it", () => {
+    let caught: unknown;
+    try {
+      validateEnv({ ...BASE_ENV, AUTH_SECRET: EXAMPLE_SECRET });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    const message = (caught as Error).message;
+    expect(message).toMatch(/AUTH_SECRET/);
+    expect(message).toMatch(/randomBytes\(32\)/);
+    expect(message).not.toContain(EXAMPLE_SECRET);
+  });
+
+  it("rejects whitespace-padded and case-changed variants of the example value", () => {
+    expect(() =>
+      validateEnv({
+        ...BASE_ENV,
+        AUTH_SECRET: `  ${EXAMPLE_SECRET.toUpperCase()}  `,
+      })
+    ).toThrow(/placeholder or example value/i);
+  });
+
+  it("rejects the Dockerfile build-only placeholder at runtime without echoing it", () => {
+    let caught: unknown;
+    try {
+      validateEnv({
+        ...BASE_ENV,
+        NODE_ENV: "production",
+        AUTH_SECRET: BUILD_PLACEHOLDER_SECRET,
+      });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    const message = (caught as Error).message;
+    expect(message).toMatch(/AUTH_SECRET/);
+    expect(message).toMatch(/randomBytes\(32\)/);
+    expect(message).not.toContain(BUILD_PLACEHOLDER_SECRET);
+  });
+
+  it("rejects missing, blank, whitespace-only, and short AUTH_SECRET values", () => {
+    const shortSecret = "too-short-secret-value-31-chars";
+    expect(shortSecret).toHaveLength(31);
+
+    expect(() => validateEnv({ ...BASE_ENV })).toThrow(/AUTH_SECRET/);
+    expect(() => validateEnv({ ...BASE_ENV, AUTH_SECRET: "" })).toThrow(
+      /AUTH_SECRET/
+    );
+    expect(() =>
+      validateEnv({ ...BASE_ENV, AUTH_SECRET: " ".repeat(40) })
+    ).toThrow(/AUTH_SECRET/);
+
+    let shortError: unknown;
+    try {
+      validateEnv({ ...BASE_ENV, AUTH_SECRET: shortSecret });
+    } catch (error) {
+      shortError = error;
+    }
+    expect(shortError).toBeInstanceOf(Error);
+    expect((shortError as Error).message).toMatch(/at least 32 characters/);
+    expect((shortError as Error).message).not.toContain(shortSecret);
+  });
+
+  it("rejects the example value during startup module evaluation", () => {
+    const originalSecret = process.env.AUTH_SECRET;
+    try {
+      process.env.AUTH_SECRET = EXAMPLE_SECRET;
+      let caught: unknown;
+      jest.isolateModules(() => {
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          require("./env");
+        } catch (error) {
+          caught = error;
+        }
+      });
+
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toMatch(/randomBytes\(32\)/);
+      expect((caught as Error).message).not.toContain(EXAMPLE_SECRET);
+    } finally {
+      process.env.AUTH_SECRET = originalSecret;
+    }
+  });
+});
+
+describe("configuration templates and container build", () => {
+  it("leaves AUTH_SECRET blank in .env.example with a generation command comment", () => {
+    const example = readFileSync(resolve(process.cwd(), ".env.example"), "utf8");
+
+    expect(example).toMatch(/^AUTH_SECRET=\s*$/m);
+    expect(example).toMatch(/randomBytes\(32\)/);
+    expect(example).not.toContain(EXAMPLE_SECRET);
+  });
+
+  it("does not bake a static AUTH_SECRET placeholder into the Dockerfile", () => {
+    const dockerfile = readFileSync(resolve(process.cwd(), "Dockerfile"), "utf8");
+
+    expect(dockerfile).not.toContain(BUILD_PLACEHOLDER_SECRET);
+    expect(dockerfile).not.toMatch(/^\s*(ENV|ARG)\s+AUTH_SECRET\b/m);
+    expect(dockerfile).toMatch(/randomBytes\(32\)/);
+  });
+});

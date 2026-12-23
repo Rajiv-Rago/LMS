@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { dbConnect } from "@/lib/db";
-import { Course, Assignment } from "@/lib/models";
+import { Course, Assignment, Module } from "@/lib/models";
 import { authenticate, requireCsrf } from "@/lib/auth";
 import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
@@ -79,8 +79,12 @@ export async function GET(
     const { page, limit, skip } = parsePagination(request);
 
     const [assignments, total] = await Promise.all([
-      Assignment.find(assignmentQuery)
-        .populate("module", "title")
+      Assignment.find(assignmentQuery, perms.canEdit ? undefined : { questions: 0 })
+        .populate({
+          path: "module",
+          select: "title",
+          match: perms.canEdit ? { course: id } : { course: id, isPublished: true },
+        })
         .sort({ dueDate: 1 })
         .skip(skip)
         .limit(limit),
@@ -143,6 +147,15 @@ export async function POST(
     }
 
     const { moduleId, ...assignmentData } = validation.data;
+
+    if (moduleId) {
+      const invalidModuleId = validateObjectId(moduleId, "Module ID");
+      if (invalidModuleId) return invalidModuleId;
+      const targetModule = await Module.exists({ _id: moduleId, course: id });
+      if (!targetModule) {
+        return NextResponse.json({ error: "Module not found" }, { status: 404 });
+      }
+    }
 
     const assignment = await Assignment.create({
       ...assignmentData,

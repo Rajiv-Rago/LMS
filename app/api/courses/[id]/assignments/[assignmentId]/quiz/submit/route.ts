@@ -59,8 +59,15 @@ export async function POST(
       assignmentType: "quiz",
     });
 
-    if (!assignment) {
+    if (!assignment || (!assignment.isPublished && !perms.canEdit)) {
       return NextResponse.json({ error: "Quiz not found" }, { status: 404 });
+    }
+
+    if (!assignment.isPublished) {
+      return NextResponse.json(
+        { error: "Quiz not available" },
+        { status: 400 }
+      );
     }
 
     const submission = await Submission.findOne({
@@ -143,7 +150,7 @@ export async function POST(
       attemptNumber: currentAttempt.attemptNumber,
     };
 
-    if (assignment.quizSettings?.showCorrectAnswers) {
+    if (perms.canEdit || assignment.quizSettings?.showCorrectAnswers) {
       response.answers = gradeResult.answers;
       response.questions = assignment.questions?.map((q) => ({
         id: q.id,

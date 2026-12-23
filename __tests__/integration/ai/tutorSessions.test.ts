@@ -1,10 +1,11 @@
 import { connectTestDb, clearTestDb, disconnectTestDb } from '../../helpers/db';
-import { createTestUser, createTestCourse, createTestModule } from '../../helpers/fixtures';
+import { createTestUser, createTestCourse, createTestModule, createTestEnrollment } from '../../helpers/fixtures';
 import { buildRequest } from '../../helpers/api';
-import { AIChatSession, Lesson } from '@/lib/models';
+import { AIChatSession, Course, Enrollment, Lesson } from '@/lib/models';
 import { POST as chat } from '@/app/api/ai/chat/route';
+import { GET as getContext } from '@/app/api/ai/chat/context/route';
 import { POST as newChat, GET as listChats } from '@/app/api/ai/chat/sessions/route';
-import { GET as getChat } from '@/app/api/ai/chat/[sessionId]/route';
+import { GET as getChat, DELETE as deleteChat } from '@/app/api/ai/chat/[sessionId]/route';
 
 const mockChat = jest.fn().mockResolvedValue({ content: '**Answer**' });
 jest.mock('@/lib/ai', () => ({ createAIProvider: jest.fn(), resolveProvider: () => ({ provider: 'openrouter', apiKey: 'key', model: 'test' }) }));
@@ -62,4 +63,130 @@ it.each(['openai', 'anthropic', 'cerebras', 'gemini', 'openrouter'])('validates 
   const { user, courseId } = await fixture();
   const session = await AIChatSession.create({ user: user._id, course: courseId, provider, messages: [] });
   expect(session.provider).toBe(provider);
+});
+
+describe('Tutor context access control for unpublished modules', () => {
+  it('blocks non-editors from lesson or module context in an unpublished module while allowing editors, admins, and shared-with users', async () => {
+    const { user: owner, token: ownerToken } = await createTestUser();
+    const { user: student, token: studentToken } = await createTestUser();
+    const { user: sharedUser, token: sharedToken } = await createTestUser();
+    const { token: adminToken } = await createTestUser({ role: 'admin' });
+
+    const { course } = await createTestCourse(owner._id.toString(), { owner: owner._id, accessLevel: 'published' });
+    await Course.findByIdAndUpdate(course._id, { $push: { sharedWith: sharedUser._id } });
+    await createTestEnrollment(course._id, student._id);
+
+    const { module: draftModule } = await createTestModule(course._id, { title: 'Draft Module', isPublished: false });
+    const { module: pubModule } = await createTestModule(course._id, { title: 'Published Module', isPublished: true });
+    const lessonInDraftModule = await Lesson.create({ title: 'Published Lesson In Draft Module', module: draftModule._id, content: 'Secret draft module lesson', isPublished: true });
+    const lessonInPubModule = await Lesson.create({ title: 'Published Lesson In Pub Module', module: pubModule._id, content: 'Visible lesson', isPublished: true });
+
+    // Non-editor cannot access lesson in unpublished module via context or chat
+    const studentLessonCtx = await getContext(buildRequest('GET', `/api/ai/chat/context?courseId=${course._id}&type=lesson&entityId=${lessonInDraftModule._id}`, { token: studentToken }));
+    expect(studentLessonCtx.status).toBe(404);
+
+    const studentLessonChat = await chat(buildRequest('POST', '/api/ai/chat', { token: studentToken, body: { courseId: course._id.toString(), lessonId: lessonInDraftModule._id.toString(), message: 'Tell me about this' } }));
+    expect(studentLessonChat.status).toBe(404);
+    expect(mockChat).not.toHaveBeenCalled();
+
+    // Non-editor cannot access unpublished module via context or chat
+    const studentModCtx = await getContext(buildRequest('GET', `/api/ai/chat/context?courseId=${course._id}&type=module&entityId=${draftModule._id}`, { token: studentToken }));
+    expect(studentModCtx.status).toBe(404);
+
+    const studentModChat = await chat(buildRequest('POST', '/api/ai/chat', { token: studentToken, body: { courseId: course._id.toString(), pageContext: { type: 'module', entityId: draftModule._id.toString() }, message: 'Summarize module' } }));
+    expect(studentModChat.status).toBe(404);
+    expect(mockChat).not.toHaveBeenCalled();
+
+    // Non-editor CAN access published lesson in published module
+    const studentPubCtx = await getContext(buildRequest('GET', `/api/ai/chat/context?courseId=${course._id}&type=lesson&entityId=${lessonInPubModule._id}`, { token: studentToken }));
+    expect(studentPubCtx.status).toBe(200);
+
+    // Editor, admin, and shared-with (existing behaviour preserved) can still access draft module context
+    for (const token of [ownerToken, adminToken, sharedToken]) {
+      const lessonCtx = await getContext(buildRequest('GET', `/api/ai/chat/context?courseId=${course._id}&type=lesson&entityId=${lessonInDraftModule._id}`, { token }));
+      expect(lessonCtx.status).toBe(200);
+      const modCtx = await getContext(buildRequest('GET', `/api/ai/chat/context?courseId=${course._id}&type=module&entityId=${draftModule._id}`, { token }));
+      expect(modCtx.status).toBe(200);
+    }
+  });
+});
+
+describe('Chat session list, detail, resume, and deletion after access loss or soft delete', () => {
+  it('hides sessions for lost-access and soft-deleted courses in list, detail, and resume, while still allowing owner deletion', async () => {
+    const { user: instructor } = await createTestUser();
+    const { user: learner, token: learnerToken } = await createTestUser();
+    const { user: otherUser, token: otherToken } = await createTestUser();
+
+    const { course: viewableCourse } = await createTestCourse(instructor._id.toString(), { title: 'Viewable Course', accessLevel: 'published' });
+    const { course: lostAccessCourse } = await createTestCourse(instructor._id.toString(), { title: 'Lost Access Course', accessLevel: 'restricted' });
+    const { course: deletedCourse } = await createTestCourse(instructor._id.toString(), { title: 'Deleted Course', accessLevel: 'published' });
+
+    // Learner originally enrolled in lostAccessCourse, then loses access
+    const { enrollment } = await createTestEnrollment(lostAccessCourse._id, learner._id);
+    const viewableSession = await AIChatSession.create({ user: learner._id, course: viewableCourse._id, title: 'Viewable chat', provider: 'openrouter', messages: [{ role: 'user', content: 'hi', timestamp: new Date() }] });
+    const lostAccessSession = await AIChatSession.create({ user: learner._id, course: lostAccessCourse._id, title: 'Lost access chat', provider: 'openrouter', messages: [{ role: 'user', content: 'secret', timestamp: new Date() }] });
+    const deletedCourseSession = await AIChatSession.create({ user: learner._id, course: deletedCourse._id, title: 'Deleted course chat', provider: 'openrouter', messages: [{ role: 'user', content: 'old', timestamp: new Date() }] });
+
+    // Revoke access to lostAccessCourse and soft-delete deletedCourse
+    await Enrollment.deleteOne({ _id: enrollment._id });
+    await Course.findByIdAndUpdate(deletedCourse._id, { deletedAt: new Date() });
+
+    // 1. Session list without courseId omits lost-access and soft-deleted course sessions
+    const listRes = await listChats(buildRequest('GET', '/api/ai/chat/sessions', { token: learnerToken }));
+    expect(listRes.status).toBe(200);
+    const listBody = await listRes.json();
+    expect(listBody.sessions).toHaveLength(1);
+    expect(listBody.sessions[0]._id).toBe(viewableSession._id.toString());
+    expect(listBody.pagination.total).toBe(1);
+
+    // 2. Session list with courseId rejects lost-access (403) and soft-deleted (404)
+    const lostList = await listChats(buildRequest('GET', `/api/ai/chat/sessions?courseId=${lostAccessCourse._id}`, { token: learnerToken }));
+    expect(lostList.status).toBe(403);
+    const deletedList = await listChats(buildRequest('GET', `/api/ai/chat/sessions?courseId=${deletedCourse._id}`, { token: learnerToken }));
+    expect(deletedList.status).toBe(404);
+
+    // 3. Session detail allows viewable, rejects lost-access (403) and soft-deleted (404, not 500)
+    const okDetail = await getChat(buildRequest('GET', `/api/ai/chat/${viewableSession._id}`, { token: learnerToken }), { params: Promise.resolve({ sessionId: viewableSession._id.toString() }) });
+    expect(okDetail.status).toBe(200);
+    const lostDetail = await getChat(buildRequest('GET', `/api/ai/chat/${lostAccessSession._id}`, { token: learnerToken }), { params: Promise.resolve({ sessionId: lostAccessSession._id.toString() }) });
+    expect(lostDetail.status).toBe(403);
+    const deletedDetail = await getChat(buildRequest('GET', `/api/ai/chat/${deletedCourseSession._id}`, { token: learnerToken }), { params: Promise.resolve({ sessionId: deletedCourseSession._id.toString() }) });
+    expect(deletedDetail.status).toBe(404);
+
+    // 4. Resuming sessions for lost-access or soft-deleted courses is rejected without AI call
+    const lostResume = await chat(buildRequest('POST', '/api/ai/chat', { token: learnerToken, body: { courseId: lostAccessCourse._id.toString(), sessionId: lostAccessSession._id.toString(), message: 'Continue' } }));
+    expect(lostResume.status).toBe(403);
+    const deletedResume = await chat(buildRequest('POST', '/api/ai/chat', { token: learnerToken, body: { courseId: deletedCourse._id.toString(), sessionId: deletedCourseSession._id.toString(), message: 'Continue' } }));
+    expect(deletedResume.status).toBe(404);
+    const crossResume = await chat(buildRequest('POST', '/api/ai/chat', { token: learnerToken, body: { courseId: viewableCourse._id.toString(), sessionId: lostAccessSession._id.toString(), message: 'Continue' } }));
+    expect(crossResume.status).toBe(404);
+    expect(mockChat).not.toHaveBeenCalled();
+
+    // 5. Another user cannot delete learner's session, but learner CAN still delete their own lost-access and soft-deleted sessions
+    const otherDelete = await deleteChat(buildRequest('DELETE', `/api/ai/chat/${lostAccessSession._id}`, { token: otherToken }), { params: Promise.resolve({ sessionId: lostAccessSession._id.toString() }) });
+    expect(otherDelete.status).toBe(404);
+    expect(otherUser._id).toBeDefined();
+
+    const delLost = await deleteChat(buildRequest('DELETE', `/api/ai/chat/${lostAccessSession._id}`, { token: learnerToken }), { params: Promise.resolve({ sessionId: lostAccessSession._id.toString() }) });
+    expect(delLost.status).toBe(200);
+    expect(await AIChatSession.findById(lostAccessSession._id)).toBeNull();
+
+    const delDeleted = await deleteChat(buildRequest('DELETE', `/api/ai/chat/${deletedCourseSession._id}`, { token: learnerToken }), { params: Promise.resolve({ sessionId: deletedCourseSession._id.toString() }) });
+    expect(delDeleted.status).toBe(200);
+    expect(await AIChatSession.findById(deletedCourseSession._id)).toBeNull();
+  });
+
+  it('returns empty list when all user chat sessions belong to inaccessible or soft-deleted courses', async () => {
+    const { user: instructor } = await createTestUser();
+    const { user: learner, token: learnerToken } = await createTestUser();
+    const { course: deletedCourse } = await createTestCourse(instructor._id.toString(), { accessLevel: 'published' });
+    await AIChatSession.create({ user: learner._id, course: deletedCourse._id, title: 'Old chat', provider: 'openrouter', messages: [] });
+    await Course.findByIdAndUpdate(deletedCourse._id, { deletedAt: new Date() });
+
+    const listRes = await listChats(buildRequest('GET', '/api/ai/chat/sessions', { token: learnerToken }));
+    expect(listRes.status).toBe(200);
+    const body = await listRes.json();
+    expect(body.sessions).toEqual([]);
+    expect(body.pagination.total).toBe(0);
+  });
 });

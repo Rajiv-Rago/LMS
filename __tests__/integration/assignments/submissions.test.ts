@@ -3,6 +3,7 @@ import {
   createTestUser,
   createTestCourse,
   createTestAssignment,
+  createTestQuizAssignment,
   createTestEnrollment,
 } from "../../helpers/fixtures";
 import { buildRequest, parseResponse } from "../../helpers/api";
@@ -130,7 +131,7 @@ describe("Submissions", () => {
       expect(status).toBe(403);
     });
 
-    it("returns 400 for unpublished assignments", async () => {
+    it("returns 404 for unpublished assignments for non-editors", async () => {
       const { user: teacher } = await createTestUser({ role: "user" });
       const { user: student, token: studentToken } = await createTestUser({
         role: "user",
@@ -158,7 +159,65 @@ describe("Submissions", () => {
       });
       const { status } = await parseResponse(response);
 
+      expect(status).toBe(404);
+    });
+
+    it("rejects quiz assignments on POST submissions", async () => {
+      const { user: teacher } = await createTestUser({ role: "user" });
+      const { user: student, token: studentToken } = await createTestUser({ role: "user" });
+      const { course } = await createTestCourse(teacher._id, { isPublished: true });
+      const { assignment: quiz } = await createTestQuizAssignment(course._id, {
+        isPublished: true,
+      });
+      await enrollStudent(course._id.toString(), student._id.toString());
+
+      const request = buildRequest(
+        "POST",
+        `/api/courses/${course._id}/assignments/${quiz._id}/submissions`,
+        {
+          token: studentToken,
+          body: { content: "Bypass quiz", status: "submitted" },
+        }
+      );
+      const response = await CREATE_SUBMISSION(request, {
+        params: Promise.resolve({
+          id: course._id.toString(),
+          assignmentId: quiz._id.toString(),
+        }),
+      });
+      const { status, data } = await parseResponse<{ error: string }>(response);
+
       expect(status).toBe(400);
+      expect(data.error.toLowerCase()).toContain("quiz");
+    });
+
+    it("returns 404 on POST submissions when assignment belongs to another course", async () => {
+      const { user: teacher } = await createTestUser({ role: "user" });
+      const { user: student, token: studentToken } = await createTestUser({ role: "user" });
+      const { course: courseA } = await createTestCourse(teacher._id, { isPublished: true });
+      const { course: courseB } = await createTestCourse(teacher._id, { isPublished: true });
+      const { assignment: assignmentB } = await createTestAssignment(courseB._id, {
+        isPublished: true,
+      });
+      await enrollStudent(courseA._id.toString(), student._id.toString());
+
+      const response = await CREATE_SUBMISSION(
+        buildRequest(
+          "POST",
+          `/api/courses/${courseA._id}/assignments/${assignmentB._id}/submissions`,
+          {
+            token: studentToken,
+            body: { content: "Cross-course", status: "submitted" },
+          }
+        ),
+        {
+          params: Promise.resolve({
+            id: courseA._id.toString(),
+            assignmentId: assignmentB._id.toString(),
+          }),
+        }
+      );
+      expect((await parseResponse(response)).status).toBe(404);
     });
 
     it("prevents modifying a graded submission", async () => {
@@ -311,6 +370,92 @@ describe("Submissions", () => {
 
       expect(status).toBe(403);
     });
+
+    it("returns 404 when listing submissions for an assignment from another course", async () => {
+      const { user: teacherA, token: teacherAToken } = await createTestUser({ role: "user" });
+      const { user: teacherB } = await createTestUser({ role: "user" });
+      const { user: student } = await createTestUser({ role: "user" });
+      const { course: courseA } = await createTestCourse(teacherA._id, { isPublished: true });
+      const { course: courseB } = await createTestCourse(teacherB._id, { isPublished: true });
+      const { assignment: assignmentB } = await createTestAssignment(courseB._id, {
+        isPublished: true,
+      });
+
+      const Submission = (await import("@/lib/models/Submission")).default;
+      await Submission.create({
+        assignment: assignmentB._id,
+        student: student._id,
+        content: "Private B submission",
+        status: "submitted",
+      });
+
+      const response = await LIST_SUBMISSIONS(
+        buildRequest(
+          "GET",
+          `/api/courses/${courseA._id}/assignments/${assignmentB._id}/submissions`,
+          { token: teacherAToken }
+        ),
+        {
+          params: Promise.resolve({
+            id: courseA._id.toString(),
+            assignmentId: assignmentB._id.toString(),
+          }),
+        }
+      );
+      expect((await parseResponse(response)).status).toBe(404);
+    });
+
+    it("returns full quiz attempt answers to course editors even when showCorrectAnswers is false", async () => {
+      const { user: teacher, token: teacherToken } = await createTestUser({ role: "user" });
+      const { user: student } = await createTestUser({ role: "user" });
+      const { course } = await createTestCourse(teacher._id, { isPublished: true });
+      const { assignment: quiz } = await createTestQuizAssignment(course._id, {
+        quizSettings: { timeLimit: 30, shuffleQuestions: false, showCorrectAnswers: false },
+      });
+
+      const Submission = (await import("@/lib/models/Submission")).default;
+      await Submission.create({
+        assignment: quiz._id,
+        student: student._id,
+        status: "graded",
+        grade: 10,
+        bestScore: 10,
+        quizAttempts: [
+          {
+            attemptNumber: 1,
+            score: 10,
+            startedAt: new Date(Date.now() - 60000),
+            completedAt: new Date(),
+            answers: [
+              { questionId: "q1", selectedAnswer: 1, isCorrect: true, pointsEarned: 10 },
+            ],
+          },
+        ],
+      });
+
+      const response = await LIST_SUBMISSIONS(
+        buildRequest(
+          "GET",
+          `/api/courses/${course._id}/assignments/${quiz._id}/submissions`,
+          { token: teacherToken }
+        ),
+        {
+          params: Promise.resolve({
+            id: course._id.toString(),
+            assignmentId: quiz._id.toString(),
+          }),
+        }
+      );
+      const { status, data } = await parseResponse<{
+        submissions: Array<{
+          quizAttempts: Array<{ answers: Array<{ isCorrect: boolean; pointsEarned: number }> }>;
+        }>;
+      }>(response);
+
+      expect(status).toBe(200);
+      expect(data.submissions[0].quizAttempts[0].answers[0].isCorrect).toBe(true);
+      expect(data.submissions[0].quizAttempts[0].answers[0].pointsEarned).toBe(10);
+    });
   });
 
   describe("PATCH /api/courses/[id]/assignments/[assignmentId]/submissions/[submissionId] (grade)", () => {
@@ -435,6 +580,61 @@ describe("Submissions", () => {
 
       expect(status).toBe(403);
     });
+
+    it("returns 404 when grading a submission whose assignment belongs to another course or mismatched assignment", async () => {
+      const { user: teacherA, token: teacherAToken } = await createTestUser({ role: "user" });
+      const { user: teacherB } = await createTestUser({ role: "user" });
+      const { user: student } = await createTestUser({ role: "user" });
+      const { course: courseA } = await createTestCourse(teacherA._id, { isPublished: true });
+      const { course: courseB } = await createTestCourse(teacherB._id, { isPublished: true });
+      const { assignment: assignmentA } = await createTestAssignment(courseA._id, {
+        isPublished: true,
+      });
+      const { assignment: assignmentB } = await createTestAssignment(courseB._id, {
+        isPublished: true,
+      });
+
+      const Submission = (await import("@/lib/models/Submission")).default;
+      const subB = await Submission.create({
+        assignment: assignmentB._id,
+        student: student._id,
+        content: "Answer B",
+        status: "submitted",
+        submittedAt: new Date(),
+      });
+
+      const crossCourseRes = await GRADE_SUBMISSION(
+        buildRequest(
+          "PATCH",
+          `/api/courses/${courseA._id}/assignments/${assignmentB._id}/submissions/${subB._id}`,
+          { token: teacherAToken, body: { grade: 100 } }
+        ),
+        {
+          params: Promise.resolve({
+            id: courseA._id.toString(),
+            assignmentId: assignmentB._id.toString(),
+            submissionId: subB._id.toString(),
+          }),
+        }
+      );
+      expect((await parseResponse(crossCourseRes)).status).toBe(404);
+
+      const mismatchedAssignmentRes = await GRADE_SUBMISSION(
+        buildRequest(
+          "PATCH",
+          `/api/courses/${courseA._id}/assignments/${assignmentA._id}/submissions/${subB._id}`,
+          { token: teacherAToken, body: { grade: 100 } }
+        ),
+        {
+          params: Promise.resolve({
+            id: courseA._id.toString(),
+            assignmentId: assignmentA._id.toString(),
+            submissionId: subB._id.toString(),
+          }),
+        }
+      );
+      expect((await parseResponse(mismatchedAssignmentRes)).status).toBe(404);
+    });
   });
 
   describe("GET /api/courses/[id]/assignments/[assignmentId]/submissions/[submissionId]", () => {
@@ -511,6 +711,178 @@ describe("Submissions", () => {
       const { status } = await parseResponse(response);
 
       expect(status).toBe(403);
+    });
+
+    it("strips per-question quiz results for student when showCorrectAnswers is false, but preserves them for editors", async () => {
+      const { user: teacher, token: teacherToken } = await createTestUser({ role: "user" });
+      const { user: student, token: studentToken } = await createTestUser({ role: "user" });
+      const { course } = await createTestCourse(teacher._id, { isPublished: true });
+      await enrollStudent(course._id.toString(), student._id.toString());
+      const { assignment: quiz } = await createTestQuizAssignment(course._id, {
+        quizSettings: { timeLimit: 30, shuffleQuestions: false, showCorrectAnswers: false },
+      });
+
+      const Submission = (await import("@/lib/models/Submission")).default;
+      const submission = await Submission.create({
+        assignment: quiz._id,
+        student: student._id,
+        status: "graded",
+        grade: 10,
+        bestScore: 10,
+        quizAttempts: [
+          {
+            attemptNumber: 1,
+            score: 10,
+            startedAt: new Date(Date.now() - 60000),
+            completedAt: new Date(),
+            answers: [
+              { questionId: "q1", selectedAnswer: 1, isCorrect: true, pointsEarned: 10 },
+              { questionId: "q2", selectedAnswer: 0, isCorrect: false, pointsEarned: 0 },
+            ],
+          },
+        ],
+      });
+
+      const studentRes = await GET_SUBMISSION(
+        buildRequest(
+          "GET",
+          `/api/courses/${course._id}/assignments/${quiz._id}/submissions/${submission._id}`,
+          { token: studentToken }
+        ),
+        {
+          params: Promise.resolve({
+            id: course._id.toString(),
+            assignmentId: quiz._id.toString(),
+            submissionId: submission._id.toString(),
+          }),
+        }
+      );
+      const studentData = await parseResponse<{
+        submission: { quizAttempts: Record<string, unknown>[] };
+      }>(studentRes);
+      expect(studentData.status).toBe(200);
+      expect(studentData.data.submission.quizAttempts[0].score).toBe(10);
+      expect(studentData.data.submission.quizAttempts[0]).not.toHaveProperty("answers");
+      expect(JSON.stringify(studentData.data.submission)).not.toContain("isCorrect");
+      expect(JSON.stringify(studentData.data.submission)).not.toContain("pointsEarned");
+
+      const teacherRes = await GET_SUBMISSION(
+        buildRequest(
+          "GET",
+          `/api/courses/${course._id}/assignments/${quiz._id}/submissions/${submission._id}`,
+          { token: teacherToken }
+        ),
+        {
+          params: Promise.resolve({
+            id: course._id.toString(),
+            assignmentId: quiz._id.toString(),
+            submissionId: submission._id.toString(),
+          }),
+        }
+      );
+      const teacherData = await parseResponse<{
+        submission: {
+          quizAttempts: Array<{ answers: Array<{ isCorrect: boolean; pointsEarned: number }> }>;
+        };
+      }>(teacherRes);
+      expect(teacherData.status).toBe(200);
+      expect(teacherData.data.submission.quizAttempts[0].answers[0].isCorrect).toBe(true);
+      expect(teacherData.data.submission.quizAttempts[0].answers[0].pointsEarned).toBe(10);
+    });
+
+    it("returns 404 for cross-course assignment, mismatched submission, or unpublished assignment viewed by student", async () => {
+      const { user: teacherA, token: teacherAToken } = await createTestUser({ role: "user" });
+      const { user: teacherB } = await createTestUser({ role: "user" });
+      const { user: student, token: studentToken } = await createTestUser({ role: "user" });
+      const { course: courseA } = await createTestCourse(teacherA._id, { isPublished: true });
+      const { course: courseB } = await createTestCourse(teacherB._id, { isPublished: true });
+      const { assignment: assignmentA1 } = await createTestAssignment(courseA._id, {
+        isPublished: true,
+      });
+      const { assignment: unpublishedA } = await createTestAssignment(courseA._id, {
+        isPublished: false,
+      });
+      const { assignment: assignmentB } = await createTestAssignment(courseB._id, {
+        isPublished: true,
+      });
+
+      const Submission = (await import("@/lib/models/Submission")).default;
+      const subUnpub = await Submission.create({
+        assignment: unpublishedA._id,
+        student: student._id,
+        content: "Hidden",
+        status: "submitted",
+      });
+      const subB = await Submission.create({
+        assignment: assignmentB._id,
+        student: student._id,
+        content: "B submission",
+        status: "submitted",
+      });
+
+      const crossCourse = await GET_SUBMISSION(
+        buildRequest(
+          "GET",
+          `/api/courses/${courseA._id}/assignments/${assignmentB._id}/submissions/${subB._id}`,
+          { token: teacherAToken }
+        ),
+        {
+          params: Promise.resolve({
+            id: courseA._id.toString(),
+            assignmentId: assignmentB._id.toString(),
+            submissionId: subB._id.toString(),
+          }),
+        }
+      );
+      expect((await parseResponse(crossCourse)).status).toBe(404);
+
+      const wrongAssignment = await GET_SUBMISSION(
+        buildRequest(
+          "GET",
+          `/api/courses/${courseA._id}/assignments/${assignmentA1._id}/submissions/${subB._id}`,
+          { token: teacherAToken }
+        ),
+        {
+          params: Promise.resolve({
+            id: courseA._id.toString(),
+            assignmentId: assignmentA1._id.toString(),
+            submissionId: subB._id.toString(),
+          }),
+        }
+      );
+      expect((await parseResponse(wrongAssignment)).status).toBe(404);
+
+      const unpubStudent = await GET_SUBMISSION(
+        buildRequest(
+          "GET",
+          `/api/courses/${courseA._id}/assignments/${unpublishedA._id}/submissions/${subUnpub._id}`,
+          { token: studentToken }
+        ),
+        {
+          params: Promise.resolve({
+            id: courseA._id.toString(),
+            assignmentId: unpublishedA._id.toString(),
+            submissionId: subUnpub._id.toString(),
+          }),
+        }
+      );
+      expect((await parseResponse(unpubStudent)).status).toBe(404);
+
+      const unpubTeacher = await GET_SUBMISSION(
+        buildRequest(
+          "GET",
+          `/api/courses/${courseA._id}/assignments/${unpublishedA._id}/submissions/${subUnpub._id}`,
+          { token: teacherAToken }
+        ),
+        {
+          params: Promise.resolve({
+            id: courseA._id.toString(),
+            assignmentId: unpublishedA._id.toString(),
+            submissionId: subUnpub._id.toString(),
+          }),
+        }
+      );
+      expect((await parseResponse(unpubTeacher)).status).toBe(200);
     });
   });
 });

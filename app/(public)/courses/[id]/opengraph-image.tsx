@@ -1,6 +1,7 @@
 import { ImageResponse } from "next/og";
 import { dbConnect } from "@/lib/db";
 import Course from "@/lib/models/Course";
+import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
@@ -16,8 +17,8 @@ export default async function OGImage({
 
   try {
     await dbConnect();
-    const course = await Course.findById(id).select("title");
-    if (course) {
+    const course = await Course.findById(id).select("title accessLevel moderationRemovedAt");
+    if (course && (await getCoursePermissions(course, null)).canView) {
       title = course.title;
     }
   } catch {

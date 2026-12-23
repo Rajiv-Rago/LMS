@@ -55,6 +55,7 @@ export async function GET(
       owner: user.userId,
     }).populate({
       path: "modules",
+      match: { course: courseId },
       populate: {
         path: "lessons",
         model: "Lesson",
@@ -134,6 +135,9 @@ export async function PATCH(
       // Fetch all current modules and their lessons in batch to avoid N+1 queries
       const currentModules = await Module.find({ course: courseId });
       const currentModuleIds = currentModules.map((m) => m._id);
+      const currentModuleIdSet = new Set(
+        currentModuleIds.map((id) => id.toString())
+      );
       const allCurrentLessons = await Lesson.find({
         module: { $in: currentModuleIds },
       });
@@ -146,6 +150,49 @@ export async function PATCH(
           lessonsByModule.set(moduleIdStr, []);
         }
         lessonsByModule.get(moduleIdStr)!.push(lesson);
+      }
+
+      // Verify all supplied module/lesson IDs belong to this course before modifying anything
+      for (const moduleData of updates.modules as UpdateModuleInput[]) {
+        if (moduleData._id !== undefined) {
+          if (!mongoose.Types.ObjectId.isValid(moduleData._id)) {
+            return NextResponse.json(
+              { error: "Invalid module ID" },
+              { status: 400 }
+            );
+          }
+          if (!currentModuleIdSet.has(moduleData._id)) {
+            return NextResponse.json(
+              { error: "Module does not belong to this course" },
+              { status: 404 }
+            );
+          }
+        }
+
+        const allowedLessonIds = moduleData._id
+          ? new Set(
+              (lessonsByModule.get(moduleData._id) || []).map((l) =>
+                l._id.toString()
+              )
+            )
+          : null;
+
+        for (const lessonData of moduleData.lessons) {
+          if (lessonData._id !== undefined) {
+            if (!mongoose.Types.ObjectId.isValid(lessonData._id)) {
+              return NextResponse.json(
+                { error: "Invalid lesson ID" },
+                { status: 400 }
+              );
+            }
+            if (!allowedLessonIds || !allowedLessonIds.has(lessonData._id)) {
+              return NextResponse.json(
+                { error: "Lesson does not belong to this course" },
+                { status: 404 }
+              );
+            }
+          }
+        }
       }
 
       // Delete modules and their lessons that are no longer in the update

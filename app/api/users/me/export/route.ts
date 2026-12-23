@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { dbConnect } from "@/lib/db";
 import { authenticate } from "@/lib/auth";
-import { User, Course, Submission, AIChatSession } from "@/lib/models";
+import { User, Course, Assignment, Submission, AIChatSession } from "@/lib/models";
 import Enrollment from "@/lib/models/Enrollment";
+import { sanitizeSubmissionForViewer } from "@/lib/utils/quizGrader";
 import { captureException } from "@/lib/logger";
 
 export async function GET(request: NextRequest) {
@@ -22,16 +23,62 @@ export async function GET(request: NextRequest) {
         User.findById(user.userId).select("-password -resetPasswordToken -resetPasswordExpires"),
         Course.find({ _id: { $in: enrolledCourseIds } }).select("title description createdAt"),
         Course.find({ instructor: user.userId }).select("title description createdAt"),
-        Submission.find({ student: user.userId }).populate("assignment", "title"),
+        Submission.find({ student: user.userId }),
         AIChatSession.find({ user: user.userId }).select("title messages createdAt"),
       ]);
+
+    const assignmentIds = [
+      ...new Set(submissions.map((s) => s.assignment.toString())),
+    ];
+    const assignments = assignmentIds.length
+      ? await Assignment.find({ _id: { $in: assignmentIds } })
+          .setOptions({ includeSoftDeleted: true })
+          .select("title assignmentType quizSettings course isPublished deletedAt")
+      : [];
+    const assignmentMap = new Map(
+      assignments.map((a) => [a._id.toString(), a])
+    );
+
+    const editableCourseIds = new Set<string>();
+    if (user.role !== "admin" && assignments.length > 0) {
+      const courseIds = [
+        ...new Set(assignments.map((a) => a.course.toString())),
+      ];
+      const editableCourses = await Course.find({
+        _id: { $in: courseIds },
+        $or: [{ instructor: user.userId }, { owner: user.userId }],
+      })
+        .setOptions({ includeSoftDeleted: true })
+        .select("_id");
+      editableCourses.forEach((c) => editableCourseIds.add(c._id.toString()));
+    }
+
+    const exportedSubmissions = submissions.map((s) => {
+      const assignment = assignmentMap.get(s.assignment.toString());
+      const canEdit =
+        user.role === "admin" ||
+        (assignment ? editableCourseIds.has(assignment.course.toString()) : false);
+      const sanitized = sanitizeSubmissionForViewer(s, assignment, canEdit);
+      const subObj =
+        typeof (sanitized as { toObject?: () => Record<string, unknown> }).toObject === "function"
+          ? (sanitized as { toObject: () => Record<string, unknown> }).toObject()
+          : sanitized;
+
+      return {
+        ...subObj,
+        assignment:
+          assignment && !assignment.deletedAt
+            ? { _id: assignment._id, title: assignment.title }
+            : null,
+      };
+    });
 
     const exportData = {
       exportedAt: new Date().toISOString(),
       profile: profile?.toObject(),
       enrollments: enrolledCourses.map((c) => c.toObject()),
       ownedCourses: ownedCourses.map((c) => c.toObject()),
-      submissions: submissions.map((s) => s.toObject()),
+      submissions: exportedSubmissions,
       chatSessions: chatSessions.map((s) => s.toObject()),
     };
 

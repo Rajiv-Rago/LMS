@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { dbConnect } from "@/lib/db";
-import { Course, Lesson, AIGeneratedContent } from "@/lib/models";
+import { Course, Module, Lesson, AIGeneratedContent } from "@/lib/models";
 import { authenticate, requireCsrf, requireVerifiedEmail } from "@/lib/auth";
 import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
@@ -52,11 +52,6 @@ export async function POST(request: NextRequest) {
     const verifyError = requireVerifiedEmail(user);
     if (verifyError) return verifyError;
 
-    // Rate limit check
-    const subTier = user.role === "admin" ? "admin" as const : user.subscriptionTier;
-    const rateCheck = await enforceAIRateLimit(user.userId, subTier, "credits");
-    if (rateCheck.blocked) return rateCheck.response;
-
     const body = await request.json();
     const validation = generateSchema.safeParse(body);
 
@@ -71,6 +66,11 @@ export async function POST(request: NextRequest) {
 
     const invalidCourseId = validateObjectId(courseId, "Course ID");
     if (invalidCourseId) return invalidCourseId;
+
+    if (lessonId) {
+      const invalidLessonId = validateObjectId(lessonId, "Lesson ID");
+      if (invalidLessonId) return invalidLessonId;
+    }
 
     await dbConnect();
 
@@ -95,7 +95,23 @@ export async function POST(request: NextRequest) {
           { status: 404 }
         );
       }
+
+      const courseModule = await Module.findOne({
+        _id: lesson.module,
+        course: course._id,
+      }).select("_id");
+      if (!courseModule) {
+        return NextResponse.json(
+          { error: "Lesson not found" },
+          { status: 404 }
+        );
+      }
     }
+
+    // Rate limit check (after validating course, permissions, and lesson ownership)
+    const subTier = user.role === "admin" ? "admin" as const : user.subscriptionTier;
+    const rateCheck = await enforceAIRateLimit(user.userId, subTier, "credits");
+    if (rateCheck.blocked) return rateCheck.response;
 
     const userPreferences = (tier || reqProvider) ? undefined : await getUserAIPreferences(user.userId);
 
@@ -220,24 +236,49 @@ export async function GET(request: NextRequest) {
       query.course = courseId;
 
       if (!perms.canEdit) {
+        if (status && status !== "approved") {
+          return NextResponse.json({ contents: [] });
+        }
         query.approvalStatus = "approved";
+
+        const publishedModules = await Module.find({
+          course: course._id,
+          isPublished: true,
+        }).select("_id");
+        const publishedModuleIds = publishedModules.map((m) => m._id);
+        const publishedLessons =
+          publishedModuleIds.length > 0
+            ? await Lesson.find({
+                module: { $in: publishedModuleIds },
+                isPublished: true,
+              }).select("_id")
+            : [];
+        query.lesson = {
+          $in: [null, ...publishedLessons.map((l) => l._id)],
+        };
+      } else if (status) {
+        query.approvalStatus = status;
       }
     } else {
-      const courses = await Course.find({
-        $or: [
-          { instructor: user.userId },
-          { owner: user.userId },
-        ],
-      });
-      if (courses.length > 0) {
+      if (user.role === "admin") {
+        const courses = await Course.find({}).select("_id");
         query.course = { $in: courses.map((c) => c._id) };
-      } else if (user.role !== "admin") {
-        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      } else {
+        const courses = await Course.find({
+          $or: [
+            { instructor: user.userId },
+            { owner: user.userId },
+          ],
+        }).select("_id");
+        if (courses.length === 0) {
+          return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+        }
+        query.course = { $in: courses.map((c) => c._id) };
       }
-    }
 
-    if (status) {
-      query.approvalStatus = status;
+      if (status) {
+        query.approvalStatus = status;
+      }
     }
 
     if (contentType) {

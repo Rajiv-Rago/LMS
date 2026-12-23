@@ -4,7 +4,7 @@ import { Lesson } from '@/lib/models';
 jest.mock('@/lib/db', () => ({ dbConnect: jest.fn() }));
 jest.mock('@/lib/models', () => ({ Course: { findById: jest.fn().mockResolvedValue({}) }, Module: { findOne: jest.fn().mockResolvedValue({}) }, Lesson: { findOne: jest.fn() } }));
 jest.mock('@/lib/auth', () => ({ authenticate: jest.fn().mockResolvedValue({ userId: 'user' }), requireCsrf: jest.fn() }));
-jest.mock('@/lib/auth/coursePermissions', () => ({ getCoursePermissions: jest.fn().mockResolvedValue({ canEdit: true }) }));
+jest.mock('@/lib/auth/coursePermissions', () => ({ getCoursePermissions: jest.fn().mockResolvedValue({ canEdit: true, canView: true, isSharedWith: false }) }));
 jest.mock('@/lib/logger', () => ({ captureException: jest.fn() }));
 const params = { params: Promise.resolve({ id: '507f1f77bcf86cd799439011', moduleId: '507f1f77bcf86cd799439012', lessonId: '507f1f77bcf86cd799439013' }) };
 const request = () => new NextRequest('http://localhost/api/lesson', { method: 'PATCH', body: JSON.stringify({ contentType: 'video', content: 'Video description', videoUrl: 'https://www.youtube.com/embed/video' }) });

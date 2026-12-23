@@ -1,6 +1,7 @@
 import { Metadata } from "next";
 import { dbConnect } from "@/lib/db";
 import Course from "@/lib/models/Course";
+import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import CoursePreview from "./CoursePreview";
 
 interface Props {
@@ -14,7 +15,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     await dbConnect();
     const course = await Course.findById(id).populate("instructor", "name");
 
-    if (!course || course.accessLevel === "restricted") {
+    if (!course || !(await getCoursePermissions(course, null)).canView) {
       return { title: "Course Not Found" };
     }
 

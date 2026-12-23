@@ -3,6 +3,7 @@ import { dbConnect } from "@/lib/db";
 import { Course } from "@/lib/models";
 import Enrollment from "@/lib/models/Enrollment";
 import { authenticate, requireCsrf } from "@/lib/auth";
+import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import { captureException } from "@/lib/logger";
 import { sendNotification } from "@/lib/notifications";
@@ -33,6 +34,17 @@ export async function POST(
 
     if (!course) {
       return NextResponse.json({ error: "Course not found" }, { status: 404 });
+    }
+
+    if (course.moderationRemovedAt) {
+      const perms = await getCoursePermissions(course, user);
+      if (!perms.canView) {
+        return NextResponse.json({ error: "Course not found" }, { status: 404 });
+      }
+      return NextResponse.json(
+        { error: "Cannot enroll in a course removed by moderation" },
+        { status: 400 }
+      );
     }
 
     if (course.accessLevel === "restricted") {
@@ -69,6 +81,8 @@ export async function POST(
     await Course.findByIdAndUpdate(id, { $inc: { enrolledCount: 1 } });
 
     cache.invalidate(`course:${id}`);
+    cache.invalidatePrefix("courses:published");
+    cache.invalidatePrefix("catalog:published");
 
     await sendNotification({
       userId: course.instructor.toString(),
@@ -128,6 +142,10 @@ export async function DELETE(
     }
 
     await Course.findByIdAndUpdate(id, { $inc: { enrolledCount: -1 } });
+
+    cache.invalidate(`course:${id}`);
+    cache.invalidatePrefix("courses:published");
+    cache.invalidatePrefix("catalog:published");
 
     return NextResponse.json({ message: "Unenrolled successfully" });
   } catch (error) {

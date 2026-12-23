@@ -16,6 +16,13 @@ const createCourseSchema = z.object({
   isPublished: z.boolean().optional(),
 });
 
+function resolveId(field: unknown): string {
+  if (field && typeof field === "object" && "_id" in field) {
+    return String((field as { _id: unknown })._id);
+  }
+  return String(field);
+}
+
 export async function GET(request: NextRequest) {
   try {
     const user = await authenticate(request);
@@ -27,6 +34,13 @@ export async function GET(request: NextRequest) {
 
     await dbConnect();
 
+    const enrolledCourseIds = user
+      ? await Enrollment.find({ student: user.userId }).distinct("course")
+      : [];
+    const enrolledCourseIdSet = new Set(
+      enrolledCourseIds.map((courseId) => courseId.toString())
+    );
+
     let query: Record<string, unknown> = {};
     let sort: Record<string, 1 | -1> = { createdAt: -1 };
 
@@ -36,7 +50,6 @@ export async function GET(request: NextRequest) {
       sort = { enrolledCount: -1, createdAt: -1 };
 
       if (user) {
-        const enrolledCourseIds = await Enrollment.find({ student: user.userId }).distinct("course");
         query.instructor = { $ne: user.userId };
         query.owner = { $ne: user.userId };
         if (enrolledCourseIds.length > 0) {
@@ -47,7 +60,6 @@ export async function GET(request: NextRequest) {
       if (user.role === "admin") {
         // Admin sees all courses
       } else {
-        const enrolledCourseIds = await Enrollment.find({ student: user.userId }).distinct("course");
         const enrolled = searchParams.get("enrolled") === "true";
         if (enrolled) {
           query = { _id: { $in: enrolledCourseIds } };
@@ -91,19 +103,80 @@ export async function GET(request: NextRequest) {
       .populate("instructor", "name email")
       .populate({
         path: "modules",
-        select: "title order",
+        select: "title order isPublished",
         populate: {
           path: "lessons",
           model: "Lesson",
-          select: "title order",
+          select: "title order isPublished",
         },
       })
       .sort(sort)
       .skip(skip)
       .limit(limit);
 
+    const serializedCourses = courses.map((course) => {
+      const isEditor =
+        !!user &&
+        (user.role === "admin" ||
+          resolveId(course.instructor) === user.userId ||
+          (course.owner != null && resolveId(course.owner) === user.userId));
+
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const courseObj: any = course.toObject();
+      courseObj.isEnrolled = enrolledCourseIdSet.has(course._id.toString());
+
+      if (Array.isArray(courseObj.modules)) {
+        const visibleModules = isEditor
+          ? courseObj.modules.filter(Boolean)
+          : courseObj.modules.filter(
+              (m: { isPublished?: boolean } | null) => m && m.isPublished
+            );
+
+        courseObj.modules = visibleModules.map(
+          (m: {
+            _id: unknown;
+            title: string;
+            order: number;
+            lessons?: Array<{
+              _id: unknown;
+              title: string;
+              order: number;
+              isPublished?: boolean;
+            } | null>;
+          }) => {
+            const rawLessons = Array.isArray(m.lessons) ? m.lessons : [];
+            const visibleLessons = isEditor
+              ? rawLessons.filter(Boolean)
+              : rawLessons.filter((l) => l && l.isPublished);
+            return {
+              _id: m._id,
+              title: m.title,
+              order: m.order,
+              lessons: visibleLessons.map((l) => ({
+                _id: l!._id,
+                title: l!.title,
+                order: l!.order,
+              })),
+            };
+          }
+        );
+      }
+
+      if (!isEditor) {
+        if (courseObj.instructor && typeof courseObj.instructor === "object") {
+          delete courseObj.instructor.email;
+        }
+        delete courseObj.enrolledStudents;
+        delete courseObj.sharedWith;
+        delete courseObj.syllabusPrompt;
+        delete courseObj.learnerProfile;
+      }
+
+      return courseObj;
+    });
+
     const responseData = {
-      courses,
+      courses: serializedCourses,
       pagination: paginationMeta(total, page, limit),
     };
 

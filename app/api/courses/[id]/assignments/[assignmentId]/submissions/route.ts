@@ -48,6 +48,18 @@ export async function GET(
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
+    const assignmentExists = await Assignment.exists({
+      _id: assignmentId,
+      course: id,
+    });
+
+    if (!assignmentExists) {
+      return NextResponse.json(
+        { error: "Assignment not found" },
+        { status: 404 }
+      );
+    }
+
     const { page, limit, skip } = parsePagination(request);
 
     const query = { assignment: assignmentId };
@@ -125,7 +137,7 @@ export async function POST(
       course: id,
     });
 
-    if (!assignment) {
+    if (!assignment || (!assignment.isPublished && !perms.canEdit)) {
       return NextResponse.json(
         { error: "Assignment not found" },
         { status: 404 }
@@ -135,6 +147,13 @@ export async function POST(
     if (!assignment.isPublished) {
       return NextResponse.json(
         { error: "Assignment not available" },
+        { status: 400 }
+      );
+    }
+
+    if (assignment.assignmentType === "quiz") {
+      return NextResponse.json(
+        { error: "Quiz assignments must be submitted through the quiz endpoints" },
         { status: 400 }
       );
     }

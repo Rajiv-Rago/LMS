@@ -62,6 +62,7 @@ jest.mock("@/lib/logger", () => ({
 import { POST as generatePOST } from "@/app/api/courses/ai/[courseId]/lessons/[lessonId]/generate/route";
 import { GET as lessonGET } from "@/app/api/courses/[id]/modules/[moduleId]/lessons/[lessonId]/route";
 import { enforceAIRateLimit } from "@/lib/ai/rateLimit";
+import { LessonContentGeneratorService } from "@/lib/ai/services/lessonContentGenerator";
 import { NextResponse } from "next/server";
 
 beforeAll(async () => {
@@ -84,7 +85,7 @@ async function createLessonFixture(ownerId: string) {
   course.syllabusStatus = "completed";
   await course.save();
 
-  const { module } = await createTestModule(course._id);
+  const { module } = await createTestModule(course._id, { isPublished: true });
 
   const lesson = await Lesson.create({
     title: "Test Lesson",
@@ -283,6 +284,31 @@ describe("POST /api/courses/ai/[courseId]/lessons/[lessonId]/generate", () => {
 
     expect(status).toBe(429);
     expect(data.error).toMatch(/rate limit/i);
+  });
+
+  it("rejects a lesson from another course with 404 without calling the AI generator or modifying the lesson", async () => {
+    const { user: owner, token: ownerToken } = await createTestUser({ role: "user" });
+    const { token: adminToken } = await createTestUser({ role: "admin" });
+    const first = await createLessonFixture(owner._id.toString());
+    const second = await createLessonFixture(owner._id.toString());
+
+    for (const token of [ownerToken, adminToken]) {
+      const request = buildRequest(
+        "POST",
+        `/api/courses/ai/${first.course._id}/lessons/${second.lesson._id}/generate`,
+        { token, body: {} }
+      );
+      const response = await generatePOST(request, {
+        params: Promise.resolve({
+          courseId: first.course._id.toString(),
+          lessonId: second.lesson._id.toString(),
+        }),
+      });
+      expect(response.status).toBe(404);
+    }
+
+    expect(LessonContentGeneratorService).not.toHaveBeenCalled();
+    expect((await Lesson.findById(second.lesson._id))?.content).toBe("Original content");
   });
 });
 

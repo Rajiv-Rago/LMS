@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { cookies } from "next/headers";
+import { env } from "@/lib/env";
 import { OAuthProvider } from "@/lib/models/OAuthAccount";
 
 export const OAUTH_LINK_INTENT_COOKIE = "oauth_link_intent";
@@ -86,7 +87,7 @@ export function oauthLinkIntentCookieOptions() {
 
 function sign(payload: string): string {
   return crypto
-    .createHmac("sha256", process.env.AUTH_SECRET!)
+    .createHmac("sha256", env.AUTH_SECRET)
     .update(payload)
     .digest("base64url");
 }

@@ -26,10 +26,15 @@ export async function resolveTutorContext(course: ICourse, page: PageContext = {
   }
   if (page.type === 'lesson') {
     const lesson = await Lesson.findById(page.entityId);
-    if (!lesson || !await Module.findOne({ _id: lesson.module, course: course._id })) {
+    const courseModule = lesson
+      ? await Module.findOne({ _id: lesson.module, course: course._id })
+      : null;
+    if (!lesson || !courseModule) {
       throw new TutorContextError('Lesson does not belong to this course');
     }
-    if (lesson.isPublished === false && !canViewDrafts) throw new TutorContextError('Lesson not found');
+    if ((!lesson.isPublished || !courseModule.isPublished) && !canViewDrafts) {
+      throw new TutorContextError('Lesson not found');
+    }
     context.pageTitle = lesson.title;
     context.pageContent = JSON.stringify({
       contentType: lesson.contentType,
@@ -47,13 +52,14 @@ export async function resolveTutorContext(course: ICourse, page: PageContext = {
   } else if (page.type === 'module') {
     const courseModule = await Module.findOne({ _id: page.entityId, course: course._id });
     if (!courseModule) throw new TutorContextError('Module does not belong to this course');
+    if (!courseModule.isPublished && !canViewDrafts) throw new TutorContextError('Module not found');
     const lessons = await Lesson.find({ module: courseModule._id, ...(canViewDrafts ? {} : { isPublished: true }) }).select('title lessonOutline contentType').sort({ order: 1 });
     context.pageTitle = courseModule.title;
     context.pageContent = JSON.stringify({ description: courseModule.description, lessons });
   } else if (page.type === 'assignment') {
     const assignment = await Assignment.findOne({ _id: page.entityId, course: course._id, deletedAt: null });
     if (!assignment) throw new TutorContextError('Assignment does not belong to this course');
-    if (assignment.isPublished === false && !canViewDrafts) throw new TutorContextError('Assignment not found');
+    if (!assignment.isPublished && !canViewDrafts) throw new TutorContextError('Assignment not found');
     context.pageTitle = assignment.title;
     context.pageContent = JSON.stringify({ description: assignment.description, instructions: assignment.instructions });
   }

@@ -28,7 +28,7 @@ export async function GET(request: NextRequest) {
       query.syllabusStatus = status;
     }
 
-    const total = await Course.countDocuments(query);
+    const total = await Course.countDocuments({ ...query, deletedAt: null });
     const courses = await Course.find(query)
       .populate("owner", "name")
       .populate("instructor", "name")

@@ -137,15 +137,28 @@ export default function AssignmentDetailPage({
   const handleSubmit = async (asDraft: boolean) => {
     setSubmitting(true);
     try {
+      const payload: {
+        content?: string;
+        url?: string;
+        status: "draft" | "submitted";
+      } = {
+        status: asDraft ? "draft" : "submitted",
+      };
+      // A project's work is its files. The API rejects an empty url, which
+      // text answers omit and URL assignments must still send.
+      if (assignment?.assignmentType !== "project") {
+        payload.content = formData.content;
+        if (formData.url || assignment?.submissionType !== "text") {
+          payload.url = formData.url;
+        }
+      }
+
       const res = await fetch(
         `/api/courses/${id}/assignments/${assignmentId}/submissions`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
-          body: JSON.stringify({
-            ...formData,
-            status: asDraft ? "draft" : "submitted",
-          }),
+          body: JSON.stringify(payload),
         }
       );
 
@@ -497,7 +510,15 @@ export default function AssignmentDetailPage({
                 </div>
               )}
 
-              {assignment.submissionType === "url" && (
+              {assignment.submissionType === "file" && (
+                <div>
+                  <p className="text-sm text-zinc-500 dark:text-zinc-400">
+                    File upload coming soon. Please submit a URL for now.
+                  </p>
+                </div>
+              )}
+
+              {assignment.submissionType !== "text" && (
                 <div>
                   <label className="block text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-1">
                     URL
@@ -512,14 +533,6 @@ export default function AssignmentDetailPage({
                     className="block w-full rounded-md border border-zinc-300 dark:border-zinc-700 px-3 py-2 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white disabled:opacity-50"
                     placeholder="https://..."
                   />
-                </div>
-              )}
-
-              {assignment.submissionType === "file" && (
-                <div>
-                  <p className="text-sm text-zinc-500 dark:text-zinc-400">
-                    File upload coming soon. Please submit a URL for now.
-                  </p>
                 </div>
               )}
 

@@ -172,6 +172,17 @@ export async function POST(
       }
 
       const { content, fileUrl, url, status } = validation.data;
+      // Reopening a submitted project would unlock its files again
+      if (
+        assignment.assignmentType === "project" &&
+        submission.status === "submitted" &&
+        status === "draft"
+      ) {
+        return NextResponse.json(
+          { error: "Cannot modify submitted project" },
+          { status: 400 }
+        );
+      }
       if (content !== undefined) submission.content = content;
       if (fileUrl !== undefined) submission.fileUrl = fileUrl;
       if (url !== undefined) submission.url = url;

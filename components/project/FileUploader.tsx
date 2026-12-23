@@ -44,9 +44,10 @@ export default function FileUploader({
         }
 
         if (allowedFileTypes && allowedFileTypes.length > 0) {
-          const ext = "." + file.name.split(".").pop()?.toLowerCase();
-          if (!allowedFileTypes.includes(ext)) {
-            return `File type "${ext}" is not allowed. Allowed types: ${allowedFileTypes.join(", ")}`;
+          const dotIndex = file.name.lastIndexOf(".");
+          const ext = dotIndex > 0 ? file.name.slice(dotIndex).toLowerCase() : "";
+          if (!ext || !allowedFileTypes.includes(ext)) {
+            return `File type "${ext || "unknown"}" is not allowed. Allowed types: ${allowedFileTypes.join(", ")}`;
           }
         }
       }
@@ -86,6 +87,13 @@ export default function FileUploader({
         xhr.onload = () => {
           if (xhr.status >= 200 && xhr.status < 300) {
             resolve();
+          } else if (xhr.status === 413) {
+            // Sent by the host, so the body may not be JSON
+            reject(
+              new Error(
+                "This upload is too large for the server. Try smaller files, or upload them one at a time."
+              )
+            );
           } else {
             try {
               const response = JSON.parse(xhr.responseText);

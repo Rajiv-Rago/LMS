@@ -35,4 +35,18 @@ describe("FileList", () => {
     expect(nameLink).toHaveAttribute("download", "index.html");
     expect(nameLink).not.toHaveAttribute("target");
   });
+
+  it("renders a custom empty message when no files are present", () => {
+    render(
+      <FileList
+        courseId="course-1"
+        assignmentId="assign-1"
+        canDelete={false}
+        emptyMessage="No files submitted"
+        files={[]}
+      />
+    );
+
+    expect(screen.getByText("No files submitted")).toBeInTheDocument();
+  });
 });

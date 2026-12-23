@@ -120,7 +120,56 @@ describe("validateEnv AUTH_SECRET hardening", () => {
   });
 });
 
+describe("course trash environment settings", () => {
+  const validAuth = {
+    ...BASE_ENV,
+    AUTH_SECRET: "test-auth-secret-for-jest-runner-32",
+  };
+
+  it("defaults COURSE_TRASH_DAYS to 30 and COURSE_TRASH_AUTO_PURGE to false", () => {
+    const parsed = validateEnv(validAuth);
+    expect(parsed.COURSE_TRASH_DAYS).toBe(30);
+    expect(parsed.COURSE_TRASH_AUTO_PURGE).toBe(false);
+  });
+
+  it("accepts positive integer COURSE_TRASH_DAYS and rejects invalid values", () => {
+    expect(validateEnv({ ...validAuth, COURSE_TRASH_DAYS: "1" }).COURSE_TRASH_DAYS).toBe(1);
+    expect(validateEnv({ ...validAuth, COURSE_TRASH_DAYS: "7" }).COURSE_TRASH_DAYS).toBe(7);
+    expect(validateEnv({ ...validAuth, COURSE_TRASH_DAYS: "365" }).COURSE_TRASH_DAYS).toBe(365);
+
+    for (const invalid of ["0", "-1", "oops", "1.2", "", "30d", " 30 ", "99999999999999999"]) {
+      expect(() =>
+        validateEnv({ ...validAuth, COURSE_TRASH_DAYS: invalid })
+      ).toThrow(/COURSE_TRASH_DAYS/);
+    }
+  });
+
+  it("enables COURSE_TRASH_AUTO_PURGE only when explicitly set to 'true'", () => {
+    expect(
+      validateEnv({ ...validAuth, COURSE_TRASH_AUTO_PURGE: "true" })
+        .COURSE_TRASH_AUTO_PURGE
+    ).toBe(true);
+
+    for (const value of ["false", "", "1", "yes", "TRUE"]) {
+      expect(
+        validateEnv({ ...validAuth, COURSE_TRASH_AUTO_PURGE: value })
+          .COURSE_TRASH_AUTO_PURGE
+      ).toBe(false);
+    }
+  });
+});
+
 describe("configuration templates and container build", () => {
+  it("documents COURSE_TRASH_DAYS and opt-in COURSE_TRASH_AUTO_PURGE with serverless and retroactive warnings in .env.example", () => {
+    const example = readFileSync(resolve(process.cwd(), ".env.example"), "utf8");
+
+    expect(example).toMatch(/^COURSE_TRASH_DAYS=30\s*$/m);
+    expect(example).toMatch(/^COURSE_TRASH_AUTO_PURGE=false\s*$/m);
+    expect(example).toMatch(/in-process timer/i);
+    expect(example).toMatch(/not reliable on serverless/i);
+    expect(example).toMatch(/deleted earlier/i);
+  });
+
   it("leaves AUTH_SECRET blank in .env.example with a generation command comment", () => {
     const example = readFileSync(resolve(process.cwd(), ".env.example"), "utf8");
 

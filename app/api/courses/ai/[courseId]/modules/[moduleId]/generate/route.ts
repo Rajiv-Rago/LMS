@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import mongoose from "mongoose";
 import { dbConnect } from "@/lib/db";
@@ -8,8 +9,24 @@ import { resolveProvider } from "@/lib/ai/utils/providerResolver";
 import { getUserAIPreferences } from "@/lib/ai/utils/userPreferences";
 import { generateContentSchema } from "@/lib/validation/aiSchemas";
 import { enqueueJob } from "@/lib/queue";
-import { enforceAIRateLimit, addRateLimitHeaders } from "@/lib/ai/rateLimit";
+import {
+  enforceAIRateLimit,
+  addRateLimitHeaders,
+  refundAIRateLimit,
+} from "@/lib/ai/rateLimit";
 import { captureException } from "@/lib/logger";
+import {
+  LESSON_GENERATION_LEASE_MS,
+  MODULE_RESERVATION_TTL_MS,
+  RESOURCE_REFRESH_LEASE_MS,
+  availableModuleReservationFilter,
+  pendingLessonGenerationFilter,
+} from "@/lib/utils/lessonGeneration";
+import {
+  recalculateModuleStatus,
+  releaseModuleReservation,
+  type ModuleContentStatus,
+} from "@/lib/utils/moduleStatusUpdater";
 
 export async function POST(
   request: NextRequest,
@@ -74,18 +91,66 @@ export async function POST(
       return NextResponse.json({ error: "Module not found" }, { status: 404 });
     }
 
-    // Count lessons in this module to determine credit cost
-    const lessonCount = await Lesson.countDocuments({ module: moduleId });
-    const creditCost = Math.max(lessonCount, 1);
+    // Determine which lessons will actually be generated (shared bulk rule)
+    const now = Date.now();
+    const lessonLeaseCutoff = new Date(now - LESSON_GENERATION_LEASE_MS);
+    const resourceLeaseCutoff = new Date(now - RESOURCE_REFRESH_LEASE_MS);
+    const [totalLessonCount, initialPendingCount, busyLessonCount] =
+      await Promise.all([
+        Lesson.countDocuments({ module: moduleId }),
+        Lesson.countDocuments({
+          module: moduleId,
+          ...pendingLessonGenerationFilter(now),
+        }),
+        Lesson.countDocuments({
+          module: moduleId,
+          $or: [
+            {
+              generationStatus: "generating",
+              $or: [
+                { updatedAt: { $gt: lessonLeaseCutoff } },
+                { updatedAt: null },
+              ],
+            },
+            {
+              contentType: { $nin: ["video", "file"] },
+              content: { $not: /\S/ },
+              videoUrl: { $not: /\S/ },
+              resourceRefreshStartedAt: { $gt: resourceLeaseCutoff },
+            },
+          ],
+        }),
+      ]);
 
-    // Rate limit check — costs 1 credit per lesson in the module
-    const subTier = user.role === "admin" ? "admin" as const : user.subscriptionTier;
-    const rateCheck = await enforceAIRateLimit(user.userId, subTier, "credits", creditCost);
-    if (rateCheck.blocked) return rateCheck.response;
+    if (totalLessonCount > 0 && initialPendingCount === 0) {
+      if (busyLessonCount > 0) {
+        return NextResponse.json(
+          { error: "Module lessons are already being generated" },
+          { status: 409 }
+        );
+      }
 
-    // Fail fast: verify provider
-    const { tier: reqTier, provider: reqProvider, model: reqModel } = validation.data;
-    const userPreferences = (reqTier || reqProvider) ? undefined : await getUserAIPreferences(user.userId);
+      if (courseModule.contentStatus !== "completed") {
+        await recalculateModuleStatus(moduleId);
+      }
+
+      return NextResponse.json({
+        message: "All lessons in this module are already completed",
+        alreadyCompleted: true,
+        pendingLessons: 0,
+      });
+    }
+
+    // Fail fast: verify provider before reserving or charging credits
+    const {
+      tier: reqTier,
+      provider: reqProvider,
+      model: reqModel,
+    } = validation.data;
+    const userPreferences =
+      reqTier || reqProvider
+        ? undefined
+        : await getUserAIPreferences(user.userId);
 
     const resolved = resolveProvider({
       requestProvider: reqProvider as AIProviderName,
@@ -101,30 +166,158 @@ export async function POST(
         course.aiPreferences?.defaultProvider ||
         process.env.AI_PROVIDER ||
         "openai";
-      captureException(new Error(`Provider not configured: ${requestedProvider}`), {
-        operation: "resolve-provider",
-      });
+      captureException(
+        new Error(`Provider not configured: ${requestedProvider}`),
+        {
+          operation: "resolve-provider",
+        }
+      );
       return NextResponse.json(
-        { error: "AI service is temporarily unavailable. Please try again later." },
+        {
+          error:
+            "AI service is temporarily unavailable. Please try again later.",
+        },
         { status: 503 }
       );
     }
 
-    const jobId = await enqueueJob({
-      type: "ai.generate-module-content",
-      data: {
-        courseId,
-        moduleId,
-        tier: reqTier,
-        provider: reqProvider,
-        model: reqModel,
+    if (initialPendingCount === 0) {
+      return NextResponse.json({
+        message: "No lessons to generate in this module",
+        alreadyCompleted: false,
+        pendingLessons: 0,
+      });
+    }
+
+    // Atomically reserve the module using a dedicated reservation id and 30-min
+    // expiry BEFORE charging credits so two simultaneous requests cannot double-charge.
+    const reservationId = crypto.randomUUID();
+    const reserveNow = Date.now();
+    const previousModule = await Module.findOneAndUpdate(
+      {
+        _id: moduleId,
+        course: courseId,
+        ...availableModuleReservationFilter(reserveNow),
       },
-      userId: user.userId,
+      {
+        $set: {
+          generationReservationId: reservationId,
+          generationReservationExpiresAt: new Date(
+            reserveNow + MODULE_RESERVATION_TTL_MS
+          ),
+          contentStatus: "generating",
+        },
+      },
+      { new: false }
+    ).catch(async (reserveError) => {
+      // The write may have applied even though it reported an error
+      await releaseModuleReservation(moduleId, reservationId).catch(() => {});
+      throw reserveError;
     });
 
-    const jsonResponse = NextResponse.json({ jobId }, { status: 202 });
-    addRateLimitHeaders(jsonResponse, rateCheck.result);
-    return jsonResponse;
+    if (!previousModule) {
+      return NextResponse.json(
+        { error: "Module is already being generated" },
+        { status: 409 }
+      );
+    }
+
+    const previousStatus: ModuleContentStatus | undefined =
+      previousModule.contentStatus && previousModule.contentStatus !== "generating"
+        ? previousModule.contentStatus
+        : undefined;
+
+    // Track reserved, charged, and enqueued separately so every exit path
+    // releases unqueued reservations and refunds unqueued credits exactly once.
+    let chargedCredits = 0;
+    let chargedDateKey: string | undefined;
+    let enqueued = false;
+    let refunded = false;
+    const subTier =
+      user.role === "admin" ? ("admin" as const) : user.subscriptionTier;
+
+    const releaseIfNotEnqueued = async () => {
+      if (enqueued) return;
+      await releaseModuleReservation(moduleId, reservationId, previousStatus).catch(
+        (releaseErr) =>
+          captureException(releaseErr, {
+            operation: "Release module reservation",
+            moduleId,
+          })
+      );
+    };
+
+    const refundOnceIfNotEnqueued = async () => {
+      if (enqueued || refunded || chargedCredits <= 0) return;
+      refunded = true;
+      await refundAIRateLimit(
+        user.userId,
+        subTier,
+        "credits",
+        chargedCredits,
+        chargedDateKey
+      ).catch((refundErr) =>
+        captureException(refundErr, {
+          operation: "Refund credits after module enqueue failure",
+        })
+      );
+    };
+
+    try {
+      // Re-count pending lessons while holding the reservation
+      const pendingLessonCount = await Lesson.countDocuments({
+        module: moduleId,
+        ...pendingLessonGenerationFilter(Date.now()),
+      });
+
+      if (pendingLessonCount === 0) {
+        await releaseModuleReservation(moduleId, reservationId);
+        return NextResponse.json({
+          message: "All lessons in this module are already completed",
+          alreadyCompleted: true,
+          pendingLessons: 0,
+        });
+      }
+
+      // Rate limit check — costs 1 credit per pending lesson in the reserved module
+      const rateCheck = await enforceAIRateLimit(
+        user.userId,
+        subTier,
+        "credits",
+        pendingLessonCount
+      );
+      if (rateCheck.blocked) {
+        await releaseIfNotEnqueued();
+        return rateCheck.response;
+      }
+
+      chargedCredits = pendingLessonCount;
+      chargedDateKey = rateCheck.result.dateKey;
+
+      const jobId = await enqueueJob({
+        type: "ai.generate-module-content",
+        data: {
+          courseId,
+          moduleId,
+          tier: reqTier,
+          provider: reqProvider,
+          model: reqModel,
+          reservationId,
+        },
+        userId: user.userId,
+      });
+
+      // Once enqueueJob returns, nothing may release this reservation or refund these credits.
+      enqueued = true;
+
+      const jsonResponse = NextResponse.json({ jobId }, { status: 202 });
+      addRateLimitHeaders(jsonResponse, rateCheck.result);
+      return jsonResponse;
+    } catch (err) {
+      await releaseIfNotEnqueued();
+      await refundOnceIfNotEnqueued();
+      throw err;
+    }
   } catch (error) {
     captureException(error, { operation: "Generate module content error" });
     return NextResponse.json(

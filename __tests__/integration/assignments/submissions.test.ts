@@ -15,6 +15,7 @@ import {
   GET as GET_SUBMISSION,
   PATCH as GRADE_SUBMISSION,
 } from "@/app/api/courses/[id]/assignments/[assignmentId]/submissions/[submissionId]/route";
+import Submission from "@/lib/models/Submission";
 
 beforeAll(async () => {
   await connectTestDb();
@@ -930,5 +931,83 @@ describe("Submissions", () => {
       );
       expect((await parseResponse(unpubTeacher)).status).toBe(200);
     });
+  });
+});
+
+describe("conflicting and converted submissions", () => {
+  async function setup() {
+    const { user: teacher, token: teacherToken } = await createTestUser({ role: "user" });
+    const { user: student, token: studentToken } = await createTestUser({ role: "user" });
+    const { course } = await createTestCourse(teacher._id, { isPublished: true });
+    await createTestEnrollment(course._id, student._id);
+    const { assignment } = await createTestAssignment(course._id, { isPublished: true });
+    const submission = await Submission.create({
+      assignment: assignment._id,
+      student: student._id,
+      status: "submitted",
+    });
+    const ids = {
+      id: course._id.toString(),
+      assignmentId: assignment._id.toString(),
+      submissionId: submission._id.toString(),
+    };
+    return { teacherToken, studentToken, submission, params: () => ({ params: Promise.resolve(ids) }) };
+  }
+
+  it("answers 409 when the submission changes during manual grading", async () => {
+    const { teacherToken, submission, params } = await setup();
+    const save = Submission.prototype.save;
+    const spy = jest
+      .spyOn(Submission.prototype, "save")
+      .mockImplementationOnce(async function (this: InstanceType<typeof Submission>) {
+        await Submission.collection.updateOne({ _id: submission._id }, { $inc: { __v: 1 } });
+        return save.call(this);
+      });
+    try {
+      const { status, data } = await parseResponse<{ error: string }>(
+        await GRADE_SUBMISSION(
+          buildRequest("PATCH", "/api/x", { token: teacherToken, body: { grade: 80 } }),
+          params()
+        )
+      );
+      expect(status).toBe(409);
+      expect(data.error).toContain("Reload and try again");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("does not return draft answers or results from a converted quiz", async () => {
+    const { studentToken, submission, params } = await setup();
+    await Submission.updateOne(
+      { _id: submission._id },
+      {
+        status: "draft",
+        quizAttempts: [
+          {
+            attemptNumber: 1,
+            draftRevision: 1,
+            draft: [{ questionId: "q1", selectedAnswer: 1 }],
+            answers: [{ questionId: "q1", selectedAnswer: 1, isCorrect: true, pointsEarned: 1 }],
+            score: 0,
+            startedAt: new Date(),
+          },
+        ],
+      }
+    );
+
+    const { status, data } = await parseResponse<{
+      submission: { content: string; quizAttempts: Array<Record<string, unknown>> };
+    }>(
+      await CREATE_SUBMISSION(
+        buildRequest("POST", "/api/x", { token: studentToken, body: { content: "essay" } }),
+        params()
+      )
+    );
+    expect(status).toBe(200);
+    expect(data.submission.content).toBe("essay");
+    expect(Object.keys(data.submission.quizAttempts[0]).sort()).toEqual(
+      ["attemptNumber", "score", "startedAt"]
+    );
   });
 });

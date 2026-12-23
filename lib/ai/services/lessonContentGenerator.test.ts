@@ -203,4 +203,72 @@ describe("learning recommendations in generation", () => {
     const service = new LessonContentGeneratorService({ provider: "openai", apiKey: "test" });
     expect((await service.generateLessonContent(request)).content.learningResources).toEqual([]);
   });
+
+  it.each([
+    ["whitespace content", JSON.stringify({ content: "   ", keyTakeaways: [] })],
+    ["non-string takeaway", JSON.stringify({ content: "Body", keyTakeaways: [42] })],
+  ])("rejects invalid JSON lesson output: %s", async (_label, content) => {
+    mockGenerateText.mockResolvedValueOnce({ content, finishReason: "stop" });
+    const service = new LessonContentGeneratorService({ provider: "openai", apiKey: "test" });
+    await expect(service.generateLessonContent(request)).rejects.toThrow(
+      "Invalid lesson content structure"
+    );
+  });
+
+  it("normalizes blank, excess, and overlong takeaways in JSON output instead of failing", async () => {
+    mockGenerateText.mockResolvedValueOnce({
+      content: JSON.stringify({
+        content: "  Lesson body  ",
+        keyTakeaways: [
+          "   ",
+          `  ${"x".repeat(520)}  `,
+          ...Array.from({ length: 24 }, (_, i) => `  Point ${i + 1}  `),
+        ],
+      }),
+      finishReason: "stop",
+    });
+    const service = new LessonContentGeneratorService({ provider: "openai", apiKey: "test" });
+    const result = await service.generateLessonContent(request);
+    expect(result.content.content).toBe("Lesson body");
+    expect(result.content.keyTakeaways).toHaveLength(20);
+    expect(result.content.keyTakeaways[0]).toHaveLength(500);
+    expect(result.content.keyTakeaways[1]).toBe("Point 1");
+    expect(result.content.keyTakeaways[19]).toBe("Point 19");
+  });
+
+  it.each([
+    ["whitespace-only stream", "   \n\t  "],
+    ["takeaways without body", "## Key Takeaways\n- Only takeaway"],
+  ])("rejects invalid streamed lesson output: %s", async (_label, streamedText) => {
+    mockGenerateText.mockResolvedValueOnce({ content: streamedText });
+    const service = new LessonContentGeneratorService({ provider: "openai", apiKey: "test" });
+    const consume = async () => {
+      for await (const event of service.streamLessonContent(request)) {
+        void event;
+      }
+    };
+    await expect(consume()).rejects.toThrow("Invalid lesson content structure");
+  });
+
+  it("normalizes excess and overlong takeaways in streamed lesson output", async () => {
+    const bullets = [
+      `- ${"a".repeat(550)}`,
+      ...Array.from({ length: 25 }, (_, i) => `- Takeaway ${i + 1}`),
+    ].join("\n");
+    mockGenerateText.mockResolvedValueOnce({
+      content: `Valid body\n\n## Key Takeaways\n${bullets}`,
+    });
+    const service = new LessonContentGeneratorService({ provider: "openai", apiKey: "test" });
+    const events = [];
+    for await (const event of service.streamLessonContent(request)) {
+      events.push(event);
+    }
+    const complete = events.at(-1);
+    expect(complete?.type).toBe("complete");
+    if (complete?.type === "complete") {
+      expect(complete.content).toBe("Valid body");
+      expect(complete.keyTakeaways).toHaveLength(20);
+      expect(complete.keyTakeaways[0]).toHaveLength(500);
+    }
+  });
 });

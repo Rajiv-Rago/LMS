@@ -4,6 +4,19 @@ import { createAIProvider } from "../index";
 import { parseAIJsonResponse } from "../utils/jsonParser";
 import type { LearnerProfile } from "../intake/profile";
 import { Complexity, TargetLevel, complexityToTier } from "../utils/promptUtils";
+import {
+  MAX_KEY_TAKEAWAY_LENGTH,
+  MAX_KEY_TAKEAWAYS_COUNT,
+  generatedLessonContentSchema,
+  validateGeneratedLessonContent,
+} from "@/lib/utils/lessonGeneration";
+
+export {
+  MAX_KEY_TAKEAWAY_LENGTH,
+  MAX_KEY_TAKEAWAYS_COUNT,
+  generatedLessonContentSchema,
+  validateGeneratedLessonContent,
+};
 
 export interface LessonContentRequest {
   courseTitle: string;
@@ -18,6 +31,7 @@ export interface LessonContentRequest {
   feedback?: string;
   previousContent?: string;
   tier?: AITier;
+  signal?: AbortSignal;
 }
 
 export interface GeneratedLessonContent {
@@ -127,13 +141,20 @@ export class LessonContentGeneratorService {
       maxTokens: 4096,
       temperature: 0.7,
       webResearch: true,
+      ...(request.signal ? { signal: request.signal } : {}),
     });
+
+    if (request.signal?.aborted) {
+      throw new Error("Lesson generation timed out");
+    }
 
     const content = this.parseResponse(response.content);
 
     // The model may invent a URL. Save only pages actually read by the research tool.
     content.sources = response.sources ?? [];
-    content.learningResources = await this.findResources(request);
+    content.learningResources = request.signal?.aborted
+      ? []
+      : await this.findResources(request);
 
     return {
       content,
@@ -238,14 +259,16 @@ Please regenerate the lesson content addressing this feedback while maintaining 
         maxTokens: 4096,
         temperature: 0.7,
         webResearch: true,
+        ...(request.signal ? { signal: request.signal } : {}),
       });
 
-      const { content, keyTakeaways } = parseStreamedContent(response.content);
+      const parsed = parseStreamedContent(response.content);
+      const validated = validateGeneratedLessonContent(parsed);
       yield { type: "chunk", text: response.content };
       yield {
         type: "complete",
-        content,
-        keyTakeaways,
+        content: validated.content,
+        keyTakeaways: validated.keyTakeaways,
         sources: response.sources || [],
         learningResources: await this.findResources(request),
         usage: response.usage,
@@ -259,6 +282,7 @@ Please regenerate the lesson content addressing this feedback while maintaining 
       maxTokens: 4096,
       temperature: 0.7,
       webResearch: true,
+      ...(request.signal ? { signal: request.signal } : {}),
     });
 
     let fullText = "";
@@ -268,12 +292,13 @@ Please regenerate the lesson content addressing this feedback while maintaining 
     }
 
     const { sources, usage } = await streamResult.response;
-    const { content, keyTakeaways } = parseStreamedContent(fullText);
+    const parsed = parseStreamedContent(fullText);
+    const validated = validateGeneratedLessonContent(parsed);
 
     yield {
       type: "complete",
-      content,
-      keyTakeaways,
+      content: validated.content,
+      keyTakeaways: validated.keyTakeaways,
       sources,
       learningResources: await this.findResources(request),
       usage,
@@ -282,11 +307,8 @@ Please regenerate the lesson content addressing this feedback while maintaining 
 
   private parseResponse(content: string): GeneratedLessonContent {
     return parseAIJsonResponse(content, (parsed: unknown) => {
+      const validated = validateGeneratedLessonContent(parsed);
       const data = parsed as Record<string, unknown>;
-
-      if (!data.content || !Array.isArray(data.keyTakeaways)) {
-        throw new Error("Invalid lesson content structure: missing required fields");
-      }
 
       const sources: AISource[] = [];
       if (Array.isArray(data.sources)) {
@@ -299,8 +321,8 @@ Please regenerate the lesson content addressing this feedback while maintaining 
       }
 
       return {
-        content: data.content as string,
-        keyTakeaways: data.keyTakeaways as string[],
+        content: validated.content,
+        keyTakeaways: validated.keyTakeaways,
         sources,
       };
     });

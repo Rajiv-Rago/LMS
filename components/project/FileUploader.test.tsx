@@ -74,4 +74,53 @@ describe("FileUploader", () => {
     expect(xhr.url).toBe("/api/courses/course-1/assignments/assign-1/files");
     expect(xhr.headers["X-Requested-With"]).toBe("XMLHttpRequest");
   });
+
+  it("explains a 413 whose body is not JSON", async () => {
+    const { container, findByText } = render(
+      <FileUploader
+        courseId="course-1"
+        assignmentId="assign-1"
+        maxFiles={5}
+        maxFileSize={10 * 1024 * 1024}
+        currentFileCount={0}
+        onUploadComplete={jest.fn()}
+      />
+    );
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+
+    const send = jest
+      .spyOn(MockXMLHttpRequest.prototype, "send")
+      .mockImplementation(function (this: MockXMLHttpRequest) {
+        this.status = 413;
+        this.responseText = "Request Entity Too Large";
+        this.onload?.();
+      });
+    fireEvent.change(input, { target: { files: [new File(["x"], "a.txt")] } });
+
+    expect(await findByText(/too large for the server.*one at a time/i)).toBeInTheDocument();
+    send.mockRestore();
+  });
+
+  it("rejects extensionless files when allowedFileTypes is configured", () => {
+    const onUploadComplete = jest.fn();
+    const { container, getByText } = render(
+      <FileUploader
+        courseId="course-1"
+        assignmentId="assign-1"
+        maxFiles={5}
+        maxFileSize={5 * 1024 * 1024}
+        allowedFileTypes={[".pdf"]}
+        currentFileCount={0}
+        onUploadComplete={onUploadComplete}
+      />
+    );
+
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File(["plain"], "README", { type: "text/plain" });
+
+    fireEvent.change(input, { target: { files: [file] } });
+
+    expect(MockXMLHttpRequest.instances).toHaveLength(0);
+    expect(getByText(/not allowed/i)).toBeInTheDocument();
+  });
 });

@@ -234,4 +234,60 @@ describe("GET /api/users/me/export", () => {
     expect(data.submissions[0].quizAttempts[0].answers[0].isCorrect).toBe(true);
     expect(data.submissions[0].quizAttempts[0].answers[0].pointsEarned).toBe(10);
   });
+
+  it("strips draft answers and draftRevision from exported quiz attempts and scales legacy quiz grades", async () => {
+    const { user: teacher } = await createTestUser({ role: "user" });
+    const { user: student, token: studentToken } = await createTestUser({ role: "user" });
+    const { course } = await createTestCourse(teacher._id, { isPublished: true });
+    await createTestEnrollment(course._id, student._id);
+
+    const { assignment: openQuiz } = await createTestQuizAssignment(course._id, {
+      title: "Scaled Open Quiz",
+      points: 100,
+      quizSettings: { timeLimit: 30, shuffleQuestions: false, showCorrectAnswers: true },
+    });
+
+    // Legacy raw grade (10/30 -> 33.33 of 100) + an in-progress attempt with draft & draftRevision
+    await Submission.create({
+      assignment: openQuiz._id,
+      student: student._id,
+      status: "graded",
+      grade: 10,
+      bestScore: 10,
+      quizAttempts: [
+        {
+          attemptNumber: 1,
+          score: 10,
+          startedAt: new Date(Date.now() - 120_000),
+          completedAt: new Date(Date.now() - 60_000),
+          answers: [{ questionId: "q1", selectedAnswer: 1, isCorrect: true, pointsEarned: 10 }],
+        },
+        {
+          attemptNumber: 2,
+          draftRevision: 3,
+          draft: [{ questionId: "q2", selectedAnswer: 1 }],
+          score: 0,
+          startedAt: new Date(),
+          answers: [],
+        },
+      ],
+    });
+
+    const res = await GET(
+      buildRequest("GET", "/api/users/me/export", { token: studentToken })
+    );
+    const { status, data } = await parseResponse<{
+      submissions: Array<{
+        grade?: number;
+        quizAttempts?: Array<Record<string, unknown>>;
+      }>;
+    }>(res);
+
+    expect(status).toBe(200);
+    expect(data.submissions).toHaveLength(1);
+    expect(data.submissions[0].grade).toBe(33.33);
+    expect(data.submissions[0].quizAttempts).toHaveLength(2);
+    expect(data.submissions[0].quizAttempts![1]).not.toHaveProperty("draft");
+    expect(data.submissions[0].quizAttempts![1]).not.toHaveProperty("draftRevision");
+  });
 });

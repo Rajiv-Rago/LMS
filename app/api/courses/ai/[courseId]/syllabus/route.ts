@@ -4,8 +4,12 @@ import mongoose from "mongoose";
 import { dbConnect } from "@/lib/db";
 import { Course, Module, Lesson } from "@/lib/models";
 import { authenticate, requireCsrf } from "@/lib/auth";
+import { validateObjectId } from "@/lib/utils/validateObjectId";
 import { recalculateModuleStatus } from "@/lib/utils/moduleStatusUpdater";
 import { captureException } from "@/lib/logger";
+import { applyEffectiveLessonStatus } from "@/lib/utils/lessonGeneration";
+import * as cache from "@/lib/cache";
+import { getPurgeDate, isAutoPurgeEnabled } from "@/lib/courseTrash";
 
 const updateModuleSchema = z.object({
   _id: z.string().optional(),
@@ -30,6 +34,15 @@ const updateSyllabusSchema = z.object({
 
 type UpdateSyllabusInput = z.infer<typeof updateSyllabusSchema>;
 type UpdateModuleInput = z.infer<typeof updateModuleSchema>;
+
+function serializeSyllabusCourse(course: { toJSON: () => object }) {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const courseObj = course.toJSON() as any;
+  for (const mod of courseObj.modules ?? []) {
+    applyEffectiveLessonStatus(mod?.lessons);
+  }
+  return courseObj;
+}
 
 export async function GET(
   request: NextRequest,
@@ -66,7 +79,7 @@ export async function GET(
       return NextResponse.json({ error: "Course not found" }, { status: 404 });
     }
 
-    return NextResponse.json({ course });
+    return NextResponse.json({ course: serializeSyllabusCourse(course) });
   } catch (error) {
     captureException(error, { operation: "Get syllabus error" });
     return NextResponse.json(
@@ -264,17 +277,12 @@ export async function PATCH(
             );
 
             if (lesson) {
-              const outlineChanged = lesson.lessonOutline !== lessonData.lessonOutline;
               lesson.title = lessonData.title;
               lesson.lessonOutline = lessonData.lessonOutline;
               lesson.order = lessonData.order;
 
-              if (outlineChanged && lesson.generationStatus === "completed") {
-                lesson.generationStatus = "skeleton";
-                lesson.content = "";
-                lesson.keyTakeaways = [];
-              }
-
+              // A new outline keeps saved content: it may be hand-written, and
+              // only an explicit regeneration may replace it.
               await lesson.save();
             }
           }
@@ -317,7 +325,9 @@ export async function PATCH(
       },
     });
 
-    return NextResponse.json({ course: updatedCourse });
+    return NextResponse.json({
+      course: updatedCourse && serializeSyllabusCourse(updatedCourse),
+    });
   } catch (error) {
     captureException(error, { operation: "Update syllabus error" });
     return NextResponse.json(
@@ -343,30 +353,33 @@ export async function DELETE(
 
     const { courseId } = await params;
 
-    if (!mongoose.Types.ObjectId.isValid(courseId)) {
-      return NextResponse.json({ error: "Invalid course ID" }, { status: 400 });
-    }
+    const invalidId = validateObjectId(courseId, "course ID");
+    if (invalidId) return invalidId;
 
     await dbConnect();
 
-    const course = await Course.findOne({
-      _id: courseId,
-      owner: user.userId,
-    });
+    const deletedAt = new Date();
+    const course = await Course.findOneAndUpdate(
+      { _id: courseId, owner: user.userId },
+      { $set: { deletedAt } },
+      { returnDocument: "after" }
+    );
 
     if (!course) {
       return NextResponse.json({ error: "Course not found" }, { status: 404 });
     }
 
-    const modules = await Module.find({ course: courseId });
-    for (const courseModule of modules) {
-      await Lesson.deleteMany({ module: courseModule._id });
-    }
-    await Module.deleteMany({ course: courseId });
+    cache.invalidate(`course:${courseId}`);
+    cache.invalidatePrefix("courses:published");
+    cache.invalidatePrefix("catalog:published");
 
-    await Course.findByIdAndDelete(courseId);
-
-    return NextResponse.json({ message: "Course deleted successfully" });
+    const autoPurgeEnabled = isAutoPurgeEnabled();
+    return NextResponse.json({
+      message: "Course deleted successfully",
+      deletedAt,
+      autoPurgeEnabled,
+      ...(autoPurgeEnabled ? { purgeAt: getPurgeDate(deletedAt) } : {}),
+    });
   } catch (error) {
     captureException(error, { operation: "Delete course error" });
     return NextResponse.json(

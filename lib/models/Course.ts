@@ -26,6 +26,7 @@ export interface ICourse extends Document {
   owner?: mongoose.Types.ObjectId;
   sharedWith: mongoose.Types.ObjectId[];
   syllabusStatus?: SyllabusStatus;
+  syllabusJobId?: string;
   syllabusPrompt?: string;
   passingScore: number;
   learnerProfile?: LearnerProfile;
@@ -110,6 +111,10 @@ const courseSchema = new mongoose.Schema<ICourse, CourseModel>(
         message: "Syllabus status must be draft, generating, completed, or failed",
       },
     },
+    syllabusJobId: {
+      type: String,
+      select: false,
+    },
     learnerProfile: { type: mongoose.Schema.Types.Mixed },
     syllabusPrompt: {
       type: String,
@@ -157,8 +162,20 @@ const courseSchema = new mongoose.Schema<ICourse, CourseModel>(
   },
   {
     timestamps: true,
-    toJSON: { virtuals: true },
-    toObject: { virtuals: true },
+    toJSON: {
+      virtuals: true,
+      transform: (_doc, ret) => {
+        delete ret.syllabusJobId;
+        return ret;
+      },
+    },
+    toObject: {
+      virtuals: true,
+      transform: (_doc, ret) => {
+        delete ret.syllabusJobId;
+        return ret;
+      },
+    },
   }
 );
 
@@ -181,6 +198,13 @@ courseSchema.index({ enrolledCount: -1 });
 courseSchema.index({ title: "text", description: "text" });
 courseSchema.index({ owner: 1 });
 courseSchema.index({ sharedWith: 1 });
+courseSchema.index(
+  { syllabusJobId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { syllabusJobId: { $type: "string" } },
+  }
+);
 
 const Course =
   (mongoose.models.Course as CourseModel) ||

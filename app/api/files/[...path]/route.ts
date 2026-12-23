@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readFile, realpath } from "fs/promises";
 import path from "path";
 import mongoose from "mongoose";
 import { dbConnect } from "@/lib/db";
@@ -7,24 +6,16 @@ import { Assignment, Course, Submission } from "@/lib/models";
 import { authenticate } from "@/lib/auth";
 import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import { captureException } from "@/lib/logger";
-
-const DATA_DIR = path.join(process.cwd(), "data", "uploads");
+import { getStorage, InvalidStorageKeyError } from "@/lib/storage";
+import {
+  buildSubmissionFileKey,
+  isSafeFilename,
+  isValidSubmissionId,
+  SUBMISSIONS_STORAGE_PREFIX,
+} from "@/lib/submissionFiles";
 
 // Only these path prefixes are served — default-deny everything else
-const ALLOWED_PREFIXES = ["submissions"];
-const OBJECT_ID_PATTERN = /^[0-9a-fA-F]{24}$/;
-
-function isSafeFilename(name: string): boolean {
-  return (
-    name.length > 0 &&
-    name !== "." &&
-    name !== ".." &&
-    !name.includes("/") &&
-    !name.includes("\\") &&
-    !name.includes("\0") &&
-    path.basename(name) === name
-  );
-}
+const ALLOWED_PREFIXES = [SUBMISSIONS_STORAGE_PREFIX];
 
 function buildContentDisposition(filename: string): string {
   const cleaned = path
@@ -69,7 +60,7 @@ export async function GET(
     }
 
     if (
-      !OBJECT_ID_PATTERN.test(submissionId) ||
+      !isValidSubmissionId(submissionId) ||
       !mongoose.Types.ObjectId.isValid(submissionId)
     ) {
       return notFoundResponse();
@@ -79,19 +70,10 @@ export async function GET(
       return notFoundResponse();
     }
 
-    // Path traversal protection
-    const submissionDir = path.resolve(DATA_DIR, "submissions", submissionId);
-    const resolved = path.resolve(submissionDir, filename);
-    const relativeToData = path.relative(DATA_DIR, resolved);
-    const relativeToSubmission = path.relative(submissionDir, resolved);
-    if (
-      relativeToData.startsWith("..") ||
-      path.isAbsolute(relativeToData) ||
-      relativeToData.includes(`..${path.sep}`) ||
-      relativeToSubmission.startsWith("..") ||
-      path.isAbsolute(relativeToSubmission) ||
-      relativeToSubmission !== filename
-    ) {
+    let storageKey: string;
+    try {
+      storageKey = buildSubmissionFileKey(submissionId, filename);
+    } catch {
       return notFoundResponse();
     }
 
@@ -126,22 +108,17 @@ export async function GET(
       return notFoundResponse();
     }
 
-    let fileBuffer: Buffer;
+    let fileBuffer: Buffer | null;
     try {
-      const [realSubmissionDir, realFilePath] = await Promise.all([
-        realpath(submissionDir),
-        realpath(resolved),
-      ]);
-      const realRel = path.relative(realSubmissionDir, realFilePath);
-      if (
-        realRel.startsWith("..") ||
-        path.isAbsolute(realRel) ||
-        realRel !== filename
-      ) {
+      fileBuffer = await getStorage().download(storageKey);
+    } catch (error) {
+      if (error instanceof InvalidStorageKeyError) {
         return notFoundResponse();
       }
-      fileBuffer = await readFile(realFilePath);
-    } catch {
+      throw error;
+    }
+
+    if (!fileBuffer) {
       return notFoundResponse();
     }
 

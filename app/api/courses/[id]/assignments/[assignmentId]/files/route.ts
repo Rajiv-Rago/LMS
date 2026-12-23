@@ -1,55 +1,76 @@
 import { NextRequest, NextResponse } from "next/server";
 import { dbConnect } from "@/lib/db";
 import { Course, Assignment, Submission } from "@/lib/models";
+import type { ISubmission } from "@/lib/models/Submission";
 import Enrollment from "@/lib/models/Enrollment";
 import { authenticate, requireCsrf } from "@/lib/auth";
 import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
-import { writeFile, mkdir, unlink } from "fs/promises";
 import path from "path";
-import { existsSync } from "fs";
 import { randomUUID } from "crypto";
 import { captureException } from "@/lib/logger";
 import { validateFileMagic } from "@/lib/utils/fileMagic";
+import {
+  getStorage,
+  getUploadStorage,
+  StorageConfigurationError,
+  type FileStorage,
+} from "@/lib/storage";
+import {
+  buildSubmissionFileKey,
+  buildSubmissionFileUrl,
+  cleanupUploadedFiles,
+  deleteSubmissionFiles,
+  isSafeFilename,
+} from "@/lib/submissionFiles";
 
-const UPLOAD_DIR = path.join(process.cwd(), "data", "uploads", "submissions");
-
-function resolveSafeSubmissionFilePath(
-  submissionId: string,
-  filename: string
-): string | null {
-  if (
-    !filename ||
-    filename === "." ||
-    filename === ".." ||
-    filename.includes("/") ||
-    filename.includes("\\") ||
-    filename.includes("\0") ||
-    path.basename(filename) !== filename
-  ) {
-    return null;
+function getImmutableSubmissionError(status: string): string {
+  if (status === "graded" || status === "returned") {
+    return "Cannot modify graded submission";
   }
-
-  const submissionDir = path.resolve(UPLOAD_DIR, submissionId);
-  const resolved = path.resolve(submissionDir, filename);
-  const relative = path.relative(submissionDir, resolved);
-  if (
-    relative.startsWith("..") ||
-    path.isAbsolute(relative) ||
-    relative !== filename
-  ) {
-    return null;
+  if (status === "submitted") {
+    return "Cannot modify submitted project";
   }
-
-  return resolved;
+  return "Cannot modify submission";
 }
 
-async function ensureUploadDir(submissionId: string): Promise<string> {
-  const dir = path.resolve(UPLOAD_DIR, submissionId);
-  if (!existsSync(dir)) {
-    await mkdir(dir, { recursive: true });
+function isDuplicateKeyError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: unknown }).code === 11000
+  );
+}
+
+async function ensureDraftSubmission(assignmentId: string, studentId: string) {
+  try {
+    return await Submission.findOneAndUpdate(
+      {
+        assignment: assignmentId,
+        student: studentId,
+        deletedAt: null,
+      },
+      {
+        $setOnInsert: {
+          assignment: assignmentId,
+          student: studentId,
+          status: "draft",
+          files: [],
+          deletedAt: null,
+        },
+      },
+      { upsert: true, returnDocument: "after" }
+    );
+  } catch (error) {
+    if (isDuplicateKeyError(error)) {
+      return Submission.findOne({
+        assignment: assignmentId,
+        student: studentId,
+      });
+    }
+    throw error;
   }
-  return dir;
 }
 
 function validateFile(
@@ -69,6 +90,214 @@ function validateFile(
   }
 
   return null;
+}
+
+/**
+ * Removes a submission, and then its files, if its assignment no longer exists.
+ * Anything uncertain leaves both in place.
+ */
+async function discardIfAssignmentDeleted(
+  assignmentId: string,
+  submissionId: string
+): Promise<boolean> {
+  try {
+    // A trashed assignment can be restored, so only a removed one counts
+    const exists = await Assignment.exists({ _id: assignmentId }).setOptions({
+      includeSoftDeleted: true,
+    });
+    if (exists) return false;
+    await Submission.deleteOne({ _id: submissionId });
+  } catch (error) {
+    captureException(error, {
+      operation: "Discard orphaned submission",
+      assignmentId,
+      submissionId,
+    });
+    return false;
+  }
+
+  try {
+    await deleteSubmissionFiles([submissionId]);
+  } catch (error) {
+    captureException(error, {
+      operation: "Discard orphaned submission files",
+      assignmentId,
+      submissionId,
+    });
+  }
+  return true;
+}
+
+async function storeAndAttach({
+  submission,
+  assignmentId,
+  studentId,
+  preparedFiles,
+  maxFiles,
+  storage,
+}: {
+  submission: ISubmission;
+  assignmentId: string;
+  studentId: string;
+  preparedFiles: Array<{ file: File; buffer: Buffer }>;
+  maxFiles: number;
+  storage: FileStorage;
+}): Promise<NextResponse> {
+    if (submission.status !== "draft") {
+      return NextResponse.json(
+        { error: getImmutableSubmissionError(submission.status) },
+        { status: 400 }
+      );
+    }
+
+    if ((submission.files?.length || 0) + preparedFiles.length > maxFiles) {
+      return NextResponse.json(
+        { error: `Maximum ${maxFiles} files allowed` },
+        { status: 400 }
+      );
+    }
+
+    const submissionId = submission._id.toString();
+    const uploadedKeys: string[] = [];
+    const uploadedFiles = [];
+
+    try {
+      for (const { file, buffer } of preparedFiles) {
+        const fileId = randomUUID();
+        const rawExt = path.extname(file.name).slice(1).toLowerCase();
+        const safeExt = /^[a-z0-9]{1,20}$/.test(rawExt) ? rawExt : "";
+        const filename = safeExt ? `${fileId}.${safeExt}` : fileId;
+        const key = buildSubmissionFileKey(submissionId, filename);
+        const mimeType = file.type || "application/octet-stream";
+
+        // Tracked first: a failed request can still have stored the object
+        uploadedKeys.push(key);
+        await storage.upload(buffer, key, mimeType);
+
+        uploadedFiles.push({
+          id: fileId,
+          filename,
+          originalName: file.name,
+          url: buildSubmissionFileUrl(submissionId, filename),
+          mimeType,
+          size: buffer.length,
+          uploadedAt: new Date(),
+        });
+      }
+    } catch (uploadError) {
+      await cleanupUploadedFiles(uploadedKeys, storage, {
+        submissionId,
+        reason: "upload_error",
+      });
+      if (uploadError instanceof StorageConfigurationError) {
+        captureException(uploadError, {
+          operation: "File upload storage configuration error",
+          submissionId,
+        });
+        return NextResponse.json(
+          { error: uploadError.message },
+          { status: 503 }
+        );
+      }
+      throw uploadError;
+    }
+
+    let updatedSubmission;
+    try {
+      updatedSubmission = await Submission.findOneAndUpdate(
+        {
+          _id: submission._id,
+          assignment: assignmentId,
+          student: studentId,
+          deletedAt: null,
+          status: "draft",
+          $expr: {
+            $lte: [
+              {
+                $add: [
+                  { $size: { $ifNull: ["$files", []] } },
+                  uploadedFiles.length,
+                ],
+              },
+              maxFiles,
+            ],
+          },
+        },
+        {
+          $push: {
+            files: { $each: uploadedFiles },
+          },
+        },
+        { returnDocument: "after" }
+      );
+    } catch (dbError) {
+      // The write may have been committed even though the reply was lost
+      let recorded;
+      try {
+        recorded = await Submission.findOne({
+          _id: submission._id,
+          "files.id": { $in: uploadedFiles.map((f) => f.id) },
+        }).setOptions({ includeSoftDeleted: true });
+      } catch (lookupError) {
+        captureException(lookupError, {
+          operation: "Attach outcome unknown, keeping stored files",
+          submissionId,
+          keys: uploadedKeys,
+        });
+        throw dbError;
+      }
+
+      if (!recorded) {
+        await cleanupUploadedFiles(uploadedKeys, storage, {
+          submissionId,
+          reason: "db_update_error",
+        });
+        throw dbError;
+      }
+
+      captureException(dbError, {
+        operation: "Attach reported an error after committing",
+        submissionId,
+      });
+      updatedSubmission = recorded;
+    }
+
+    if (!updatedSubmission) {
+      await cleanupUploadedFiles(uploadedKeys, storage, {
+        submissionId,
+        reason: "conditional_update_not_applied",
+      });
+
+      const latest = await Submission.findOne({
+        _id: submission._id,
+        assignment: assignmentId,
+        student: studentId,
+      }).lean();
+
+      if (!latest) {
+        return NextResponse.json(
+          { error: "Submission not found" },
+          { status: 404 }
+        );
+      }
+
+      if (latest.status !== "draft") {
+        return NextResponse.json(
+          { error: getImmutableSubmissionError(latest.status) },
+          { status: 400 }
+        );
+      }
+
+      return NextResponse.json(
+        { error: `Maximum ${maxFiles} files allowed` },
+        { status: 400 }
+      );
+    }
+
+    return NextResponse.json({
+      files: uploadedFiles,
+      totalFiles: updatedSubmission.files?.length ?? uploadedFiles.length,
+    });
 }
 
 export async function POST(
@@ -122,17 +351,29 @@ export async function POST(
       return NextResponse.json({ error: "Project not found" }, { status: 404 });
     }
 
+    let storage: FileStorage;
+    try {
+      storage = getUploadStorage();
+    } catch (error) {
+      if (error instanceof StorageConfigurationError) {
+        captureException(error, {
+          operation: "File upload storage configuration error",
+          courseId: id,
+          assignmentId,
+        });
+        return NextResponse.json({ error: error.message }, { status: 503 });
+      }
+      throw error;
+    }
+
     let submission = await Submission.findOne({
       assignment: assignmentId,
       student: user.userId,
     });
 
-    if (
-      submission &&
-      (submission.status === "graded" || submission.status === "returned")
-    ) {
+    if (submission && submission.status !== "draft") {
       return NextResponse.json(
-        { error: "Cannot modify graded submission" },
+        { error: getImmutableSubmissionError(submission.status) },
         { status: 400 }
       );
     }
@@ -174,6 +415,13 @@ export async function POST(
     for (const file of files) {
       const bytes = await file.arrayBuffer();
       const buffer = Buffer.from(bytes);
+      if (buffer.length > settings.maxFileSize) {
+        const maxMB = Math.round(settings.maxFileSize / (1024 * 1024));
+        return NextResponse.json(
+          { error: `File too large. Maximum size is ${maxMB}MB` },
+          { status: 400 }
+        );
+      }
       const magicError = validateFileMagic(buffer, file.name);
       if (magicError) {
         return NextResponse.json({ error: magicError }, { status: 400 });
@@ -181,52 +429,48 @@ export async function POST(
       preparedFiles.push({ file, buffer });
     }
 
+    const isNewDraft = !submission;
     if (!submission) {
-      submission = await Submission.create({
-        assignment: assignmentId,
-        student: user.userId,
-        status: "draft",
-        files: [],
-      });
+      submission = await ensureDraftSubmission(assignmentId, user.userId);
     }
 
+    if (!submission) {
+      return NextResponse.json(
+        { error: "Submission not found" },
+        { status: 404 }
+      );
+    }
+
+    const assignmentGone = () =>
+      NextResponse.json({ error: "Project not found" }, { status: 404 });
     const submissionId = submission._id.toString();
-    await ensureUploadDir(submissionId);
 
-    const uploadedFiles = [];
-    for (const { file, buffer } of preparedFiles) {
-      const fileId = randomUUID();
-      const rawExt = path.extname(file.name).slice(1).toLowerCase();
-      const safeExt = /^[a-z0-9]{1,20}$/.test(rawExt) ? rawExt : "";
-      const filename = safeExt ? `${fileId}.${safeExt}` : fileId;
-      const filepath = resolveSafeSubmissionFilePath(submissionId, filename);
-      if (!filepath) {
-        return NextResponse.json({ error: "Invalid filename" }, { status: 400 });
+    let response: NextResponse;
+    try {
+      response = await storeAndAttach({
+        submission,
+        assignmentId,
+        studentId: user.userId,
+        preparedFiles,
+        maxFiles,
+        storage,
+      });
+    } catch (error) {
+      if (isNewDraft && (await discardIfAssignmentDeleted(assignmentId, submissionId))) {
+        return assignmentGone();
       }
-
-      await writeFile(filepath, buffer);
-
-      const uploadedFile = {
-        id: fileId,
-        filename,
-        originalName: file.name,
-        url: `/api/files/submissions/${submissionId}/${filename}`,
-        mimeType: file.type || "application/octet-stream",
-        size: file.size,
-        uploadedAt: new Date(),
-      };
-
-      uploadedFiles.push(uploadedFile);
+      throw error;
     }
 
-    submission.files = submission.files || [];
-    submission.files.push(...uploadedFiles);
-    await submission.save();
+    // The assignment can be deleted while this request is running
+    if (
+      (response.ok || isNewDraft) &&
+      (await discardIfAssignmentDeleted(assignmentId, submissionId))
+    ) {
+      return assignmentGone();
+    }
 
-    return NextResponse.json({
-      files: uploadedFiles,
-      totalFiles: submission.files.length,
-    });
+    return response;
   } catch (error) {
     captureException(error, { operation: "File upload error" });
     return NextResponse.json(
@@ -308,41 +552,80 @@ export async function DELETE(
       );
     }
 
-    if (submission.status === "graded" || submission.status === "returned") {
+    if (submission.status !== "draft") {
       return NextResponse.json(
-        { error: "Cannot modify graded submission" },
+        { error: getImmutableSubmissionError(submission.status) },
         { status: 400 }
       );
     }
 
-    const fileIndex = submission.files?.findIndex((f) => f.id === fileId) ?? -1;
-    if (fileIndex === -1) {
+    const file = submission.files?.find((f) => f.id === fileId);
+    if (!file) {
       return NextResponse.json({ error: "File not found" }, { status: 404 });
     }
 
-    const file = submission.files![fileIndex];
-    const filepath = resolveSafeSubmissionFilePath(
+    if (!isSafeFilename(file.filename)) {
+      return NextResponse.json({ error: "File not found" }, { status: 404 });
+    }
+
+    const storageKey = buildSubmissionFileKey(
       submission._id.toString(),
       file.filename
     );
-    if (!filepath) {
+
+    const updatedSubmission = await Submission.findOneAndUpdate(
+      {
+        _id: submission._id,
+        assignment: assignmentId,
+        student: user.userId,
+        deletedAt: null,
+        status: "draft",
+        "files.id": fileId,
+      },
+      {
+        $pull: { files: { id: fileId } },
+      },
+      { returnDocument: "after" }
+    );
+
+    if (!updatedSubmission) {
+      const latest = await Submission.findOne({
+        _id: submission._id,
+        assignment: assignmentId,
+        student: user.userId,
+      }).lean();
+
+      if (!latest) {
+        return NextResponse.json(
+          { error: "Submission not found" },
+          { status: 404 }
+        );
+      }
+
+      if (latest.status !== "draft") {
+        return NextResponse.json(
+          { error: getImmutableSubmissionError(latest.status) },
+          { status: 400 }
+        );
+      }
+
       return NextResponse.json({ error: "File not found" }, { status: 404 });
     }
 
     try {
-      await unlink(filepath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw error;
-      }
+      await getStorage().delete(storageKey);
+    } catch (storageError) {
+      captureException(storageError, {
+        operation: "File delete storage error",
+        submissionId: submission._id.toString(),
+        fileId,
+        key: storageKey,
+      });
     }
-
-    submission.files!.splice(fileIndex, 1);
-    await submission.save();
 
     return NextResponse.json({
       message: "File deleted successfully",
-      totalFiles: submission.files!.length,
+      totalFiles: updatedSubmission.files?.length ?? 0,
     });
   } catch (error) {
     captureException(error, { operation: "File delete error" });

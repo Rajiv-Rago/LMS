@@ -8,6 +8,7 @@ import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import { captureException } from "@/lib/logger";
 import * as cache from "@/lib/cache";
+import { getPurgeDate, isAutoPurgeEnabled } from "@/lib/courseTrash";
 import { httpUrl } from "@/lib/validation/commonSchemas";
 
 const updateCourseSchema = z.object({
@@ -220,13 +221,28 @@ export async function DELETE(
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
-    await Course.findByIdAndUpdate(id, { deletedAt: new Date() });
+    const deletedAt = new Date();
+    const updated = await Course.findOneAndUpdate(
+      { _id: id, deletedAt: null },
+      { $set: { deletedAt } },
+      { returnDocument: "after" }
+    );
+
+    if (!updated) {
+      return NextResponse.json({ error: "Course not found" }, { status: 404 });
+    }
 
     cache.invalidate(`course:${id}`);
     cache.invalidatePrefix("courses:published");
     cache.invalidatePrefix("catalog:published");
 
-    return NextResponse.json({ message: "Course deleted successfully" });
+    const autoPurgeEnabled = isAutoPurgeEnabled();
+    return NextResponse.json({
+      message: "Course deleted successfully",
+      deletedAt,
+      autoPurgeEnabled,
+      ...(autoPurgeEnabled ? { purgeAt: getPurgeDate(deletedAt) } : {}),
+    });
   } catch (error) {
     captureException(error, { operation: "Delete course error" });
     return NextResponse.json(

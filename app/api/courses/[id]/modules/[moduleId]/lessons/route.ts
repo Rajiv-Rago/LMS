@@ -9,6 +9,7 @@ import { captureException } from "@/lib/logger";
 import * as cache from "@/lib/cache";
 import { httpUrl } from "@/lib/validation/commonSchemas";
 import { NON_EDITOR_LESSON_SELECT } from "../../lessonVisibility";
+import { applyEffectiveLessonStatus } from "@/lib/utils/lessonGeneration";
 
 const createLessonSchema = z.object({
   title: z.string().min(1).max(200),
@@ -71,8 +72,10 @@ export async function GET(
     }
 
     const lessons = await lessonsQuery;
+    const normalizedLessons = lessons.map((lesson) => lesson.toJSON());
+    applyEffectiveLessonStatus(normalizedLessons);
 
-    return NextResponse.json({ lessons });
+    return NextResponse.json({ lessons: normalizedLessons });
   } catch (error) {
     captureException(error, { operation: "Get lessons error" });
     return NextResponse.json(

@@ -18,6 +18,8 @@ export interface IModule extends Document {
   isPublished: boolean;
   contentStatus?: ModuleContentStatus;
   generationConfig?: GenerationConfig;
+  generationReservationId?: string;
+  generationReservationExpiresAt?: Date;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -70,6 +72,12 @@ const moduleSchema = new mongoose.Schema<IModule, ModuleModel>(
       model: {
         type: String,
       },
+    },
+    generationReservationId: {
+      type: String,
+    },
+    generationReservationExpiresAt: {
+      type: Date,
     },
   },
   {

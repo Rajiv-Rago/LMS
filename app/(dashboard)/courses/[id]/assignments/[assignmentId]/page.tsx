@@ -65,6 +65,7 @@ interface Submission {
   feedback?: string;
   submittedAt?: string;
   bestScore?: number;
+  quizAttempts?: Array<{ attemptNumber: number; completedAt?: string }>;
   files?: UploadedFile[];
 }
 
@@ -137,15 +138,28 @@ export default function AssignmentDetailPage({
   const handleSubmit = async (asDraft: boolean) => {
     setSubmitting(true);
     try {
+      const payload: {
+        content?: string;
+        url?: string;
+        status: "draft" | "submitted";
+      } = {
+        status: asDraft ? "draft" : "submitted",
+      };
+      // A project's work is its files. The API rejects an empty url, which
+      // text answers omit and URL assignments must still send.
+      if (assignment?.assignmentType !== "project") {
+        payload.content = formData.content;
+        if (formData.url || assignment?.submissionType !== "text") {
+          payload.url = formData.url;
+        }
+      }
+
       const res = await fetch(
         `/api/courses/${id}/assignments/${assignmentId}/submissions`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
-          body: JSON.stringify({
-            ...formData,
-            status: asDraft ? "draft" : "submitted",
-          }),
+          body: JSON.stringify(payload),
         }
       );
 
@@ -299,12 +313,12 @@ export default function AssignmentDetailPage({
               </div>
             </div>
 
-            {submission?.bestScore !== undefined && (
+            {submission?.grade !== undefined && (
               <div className="p-4 bg-green-50 dark:bg-green-900/20 rounded-lg">
                 <p className="text-sm text-green-700 dark:text-green-300">
                   Your best score:{" "}
                   <span className="font-semibold">
-                    {submission.bestScore}/{assignment.points}
+                    {submission.grade}/{assignment.points}
                   </span>
                 </p>
               </div>
@@ -314,7 +328,11 @@ export default function AssignmentDetailPage({
               href={`/courses/${id}/assignments/${assignmentId}/quiz`}
               className="inline-block px-4 py-2 text-sm font-medium text-white bg-violet-600 rounded-md hover:bg-violet-500"
             >
-              {submission?.bestScore !== undefined ? "Retake Quiz" : "Start Quiz"}
+              {submission?.quizAttempts?.some((a) => !a.completedAt)
+                ? "Resume Quiz"
+                : submission?.grade !== undefined
+                  ? "Retake Quiz"
+                  : "Start Quiz"}
             </Link>
           </div>
         </div>
@@ -497,7 +515,15 @@ export default function AssignmentDetailPage({
                 </div>
               )}
 
-              {assignment.submissionType === "url" && (
+              {assignment.submissionType === "file" && (
+                <div>
+                  <p className="text-sm text-zinc-500 dark:text-zinc-400">
+                    File upload coming soon. Please submit a URL for now.
+                  </p>
+                </div>
+              )}
+
+              {assignment.submissionType !== "text" && (
                 <div>
                   <label className="block text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-1">
                     URL
@@ -512,14 +538,6 @@ export default function AssignmentDetailPage({
                     className="block w-full rounded-md border border-zinc-300 dark:border-zinc-700 px-3 py-2 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white disabled:opacity-50"
                     placeholder="https://..."
                   />
-                </div>
-              )}
-
-              {assignment.submissionType === "file" && (
-                <div>
-                  <p className="text-sm text-zinc-500 dark:text-zinc-400">
-                    File upload coming soon. Please submit a URL for now.
-                  </p>
                 </div>
               )}
 

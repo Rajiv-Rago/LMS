@@ -12,6 +12,8 @@ export interface IJob extends Document {
   maxAttempts: number;
   error?: string;
   result?: Record<string, unknown>;
+  claimToken?: string;
+  heartbeatAt?: Date;
   startedAt?: Date;
   completedAt?: Date;
   createdAt: Date;
@@ -56,6 +58,12 @@ const jobSchema = new mongoose.Schema<IJob, JobModel>(
     },
     result: {
       type: mongoose.Schema.Types.Mixed,
+    },
+    claimToken: {
+      type: String,
+    },
+    heartbeatAt: {
+      type: Date,
     },
     startedAt: {
       type: Date,

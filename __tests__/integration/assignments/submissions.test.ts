@@ -977,6 +977,66 @@ describe("conflicting and converted submissions", () => {
     }
   });
 
+  it("keeps the grade when a student saves a draft while it is being graded", async () => {
+    const { teacherToken, studentToken, submission, params } = await setup();
+    const update = Submission.findOneAndUpdate.bind(Submission);
+    const spy = jest.spyOn(Submission, "findOneAndUpdate").mockImplementationOnce(((
+      ...args: Parameters<typeof update>
+    ) =>
+      GRADE_SUBMISSION(
+        buildRequest("PATCH", "/api/x", { token: teacherToken, body: { grade: 80 } }),
+        params()
+      ).then(() => update(...args))) as never);
+    try {
+      const { status, data } = await parseResponse<{ error: string }>(
+        await CREATE_SUBMISSION(
+          buildRequest("POST", "/api/x", {
+            token: studentToken,
+            body: { content: "late edit", status: "draft" },
+          }),
+          params()
+        )
+      );
+      expect(status).toBe(409);
+      expect(data.error).toContain("Reload and try again");
+    } finally {
+      spy.mockRestore();
+    }
+    const saved = await Submission.findById(submission._id);
+    expect(saved).toMatchObject({ status: "graded", grade: 80 });
+    expect(saved?.content).not.toBe("late edit");
+  });
+
+  it("does not grade an answer the student has just replaced", async () => {
+    const { teacherToken, studentToken, submission, params } = await setup();
+    const save = Submission.prototype.save;
+    const spy = jest
+      .spyOn(Submission.prototype, "save")
+      .mockImplementationOnce(async function (this: InstanceType<typeof Submission>) {
+        const response = await CREATE_SUBMISSION(
+          buildRequest("POST", "/api/x", {
+            token: studentToken,
+            body: { content: "new answer", status: "submitted" },
+          }),
+          params()
+        );
+        expect(response.status).toBe(200);
+        return save.call(this);
+      });
+    try {
+      const response = await GRADE_SUBMISSION(
+        buildRequest("PATCH", "/api/x", { token: teacherToken, body: { grade: 80 } }),
+        params()
+      );
+      expect(response.status).toBe(409);
+    } finally {
+      spy.mockRestore();
+    }
+    const saved = await Submission.findById(submission._id);
+    expect(saved).toMatchObject({ status: "submitted", content: "new answer" });
+    expect(saved?.grade).toBeUndefined();
+  });
+
   it("does not return draft answers or results from a converted quiz", async () => {
     const { studentToken, submission, params } = await setup();
     await Submission.updateOne(

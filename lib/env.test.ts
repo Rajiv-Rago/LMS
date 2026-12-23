@@ -144,6 +144,18 @@ describe("course trash environment settings", () => {
     }
   });
 
+  it("reads MAX_UPLOAD_SIZE_MB, defaulting to 4", () => {
+    expect(validateEnv(validAuth).MAX_UPLOAD_SIZE_MB).toBe(4);
+    expect(validateEnv({ ...validAuth, MAX_UPLOAD_SIZE_MB: "" }).MAX_UPLOAD_SIZE_MB).toBe(4);
+    expect(validateEnv({ ...validAuth, MAX_UPLOAD_SIZE_MB: "25" }).MAX_UPLOAD_SIZE_MB).toBe(25);
+    expect(validateEnv({ ...validAuth, MAX_UPLOAD_SIZE_MB: "4.4" }).MAX_UPLOAD_SIZE_MB).toBe(4.4);
+    for (const invalid of ["0", "-1", "4MB", "101", "Infinity"]) {
+      expect(() => validateEnv({ ...validAuth, MAX_UPLOAD_SIZE_MB: invalid })).toThrow(
+        /MAX_UPLOAD_SIZE_MB/
+      );
+    }
+  });
+
   it("enables COURSE_TRASH_AUTO_PURGE only when explicitly set to 'true'", () => {
     expect(
       validateEnv({ ...validAuth, COURSE_TRASH_AUTO_PURGE: "true" })

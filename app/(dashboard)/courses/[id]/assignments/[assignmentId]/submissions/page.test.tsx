@@ -47,7 +47,7 @@ describe("Assignment Submissions Grading Page", () => {
           }),
         } as Response;
       }
-      if (url.endsWith("/submissions")) {
+      if (url.includes("/submissions?")) {
         return {
           ok: true,
           json: async () => ({ submissions }),

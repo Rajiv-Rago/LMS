@@ -25,7 +25,7 @@ const quizSettingsSchema = z.object({
 
 const projectSettingsSchema = z.object({
   maxFiles: z.number().min(1).max(20).default(5),
-  maxFileSize: z.number().min(1).max(100 * 1024 * 1024).default(10 * 1024 * 1024), // max 100MB
+  maxFileSize: z.number().min(1).max(100 * 1024 * 1024).optional(), // may only lower the site limit
   allowedFileTypes: z.array(z.string()).optional(),
 });
 
@@ -89,10 +89,11 @@ export async function GET(
           select: "title",
           match: perms.canEdit ? { course: id } : { course: id, isPublished: true },
         })
-        .sort({ dueDate: 1 })
+        .sort({ dueDate: 1, _id: 1 })
         .skip(skip)
         .limit(limit),
-      Assignment.countDocuments(assignmentQuery),
+      // The soft-delete hook only covers find queries
+      Assignment.countDocuments({ ...assignmentQuery, deletedAt: null }),
     ]);
 
     return NextResponse.json({

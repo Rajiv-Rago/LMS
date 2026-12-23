@@ -13,6 +13,8 @@ import CourseSection from "@/components/dashboard/CourseSection";
 import EmptyState from "@/components/ui/EmptyState";
 import { useJobEvents } from "@/lib/hooks/useJobEvents";
 import type { JobResult } from "@/lib/hooks/useJobPoller";
+import { fetchAllPages } from "@/lib/utils/fetchAllPages";
+import IncompleteListNotice from "@/components/ui/IncompleteListNotice";
 import { Skeleton, SkeletonCard } from "@/components/ui/Skeleton";
 import { useConfirm } from "@/lib/hooks/useConfirm";
 import { useToast } from "@/lib/hooks/useToast";
@@ -45,6 +47,7 @@ function DashboardContent() {
   const verified = useSearchParams().get("verified");
   const confirm = useConfirm();
   const toast = useToast();
+  const [incomplete, setIncomplete] = useState(false);
   const [myCourses, setMyCourses] = useState<Course[]>([]);
   const [loading, setLoading] = useState(true);
   const [generationPhase, setGenerationPhase] = useState<GenerationPhase>("idle");
@@ -96,15 +99,17 @@ function DashboardContent() {
   useEffect(() => {
     async function fetchData() {
       try {
-        const [myRes, meRes] = await Promise.all([
-          fetch("/api/courses/ai/my-courses"),
+        const [mine, meRes] = await Promise.all([
+          fetchAllPages<Course>(
+            "/api/courses/ai/my-courses",
+            "courses",
+            (course) => course._id
+          ),
           fetch("/api/auth/me"),
         ]);
 
-        if (myRes.ok) {
-          const data = await myRes.json();
-          setMyCourses(data.courses || []);
-        }
+        setMyCourses(mine.items);
+        setIncomplete(!mine.complete);
 
         if (meRes.ok) {
           const data = await meRes.json();
@@ -112,7 +117,7 @@ function DashboardContent() {
           if (tier !== "free") setCourseLimit(Infinity);
         }
       } catch {
-        // Handled by error boundary
+        setIncomplete(true);
       } finally {
         setLoading(false);
       }
@@ -311,6 +316,8 @@ function DashboardContent() {
           }}
         />
       )}
+
+      {incomplete && <IncompleteListNotice />}
 
       <CourseSection
         title="My Courses"

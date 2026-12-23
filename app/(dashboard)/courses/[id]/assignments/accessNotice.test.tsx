@@ -51,7 +51,7 @@ describe("Assignment & grades enrollment notices", () => {
     global.fetch = jest.fn((url: string | URL | Request) => {
       const u = String(url);
       if (u === "/api/auth/me") return jsonRes({ user: { id: "u1", role: "user" } });
-      if (u === "/api/courses/course-1/assignments") return jsonRes({ error: "Forbidden" }, 403);
+      if (u.startsWith("/api/courses/course-1/assignments?")) return jsonRes({ error: "Forbidden" }, 403);
       if (u === "/api/courses/course-1") {
         return jsonRes({
           course: { _id: "course-1", instructor: "inst-1" },
@@ -75,7 +75,7 @@ describe("Assignment & grades enrollment notices", () => {
     global.fetch = jest.fn((url: string | URL | Request) => {
       const u = String(url);
       if (u === "/api/auth/me") return jsonRes({ user: { id: "u1", role: "user" } });
-      if (u === "/api/courses/course-1/assignments") return jsonRes({ error: "Forbidden" }, 403);
+      if (u.startsWith("/api/courses/course-1/assignments?")) return jsonRes({ error: "Forbidden" }, 403);
       if (u === "/api/courses/course-1") return jsonRes({ error: "Course not found" }, 404);
       throw new Error(`Unexpected fetch ${u}`);
     }) as jest.Mock;

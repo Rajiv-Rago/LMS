@@ -67,10 +67,11 @@ export async function GET(
     const [submissions, total] = await Promise.all([
       Submission.find(query)
         .populate("student", "name email")
-        .sort({ submittedAt: -1 })
+        .sort({ submittedAt: -1, _id: -1 })
         .skip(skip)
         .limit(limit),
-      Submission.countDocuments(query),
+      // The soft-delete hook only covers find queries
+      Submission.countDocuments({ ...query, deletedAt: null }),
     ]);
 
     return NextResponse.json({

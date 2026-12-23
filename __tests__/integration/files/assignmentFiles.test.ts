@@ -772,6 +772,39 @@ describe("/api/courses/[id]/assignments/[assignmentId]/files", () => {
     }
   });
 
+  it("applies the site upload limit to projects that have no lower limit", async () => {
+    const { user: instructor } = await createTestUser();
+    const { user: student, token } = await createTestUser();
+    const { course } = await createTestCourse(instructor._id, { isPublished: true });
+    await createTestEnrollment(course._id, student._id);
+    const assignment = await Assignment.create({
+      title: "Saved before the setting existed",
+      description: "Project",
+      course: course._id,
+      dueDate: new Date(Date.now() + 86400000),
+      points: 100,
+      assignmentType: "project",
+      isPublished: true,
+      projectSettings: { maxFiles: 3, maxFileSize: 10 * 1024 * 1024 },
+    });
+    const ids = { id: course._id.toString(), assignmentId: assignment._id.toString() };
+    const upload = (bytes: number) =>
+      POST(
+        buildUploadRequest(
+          ids.id,
+          ids.assignmentId,
+          new File([new Uint8Array(bytes).fill(97)], "notes.txt", { type: "text/plain" }),
+          { token }
+        ),
+        { params: Promise.resolve(ids) }
+      );
+
+    const tooLarge = await parseResponse<{ error: string }>(await upload(4 * 1024 * 1024 + 1));
+    expect(tooLarge.status).toBe(400);
+    expect(tooLarge.data.error).toBe("File too large. Maximum size is 4MB");
+    expect((await upload(4 * 1024 * 1024)).status).toBe(200);
+  });
+
   it("enforces maxFiles under simultaneous uploads from a cold start and removes rejected stored files", async () => {
     const { user: instructor } = await createTestUser();
     const { user: student, token: studentToken } = await createTestUser();

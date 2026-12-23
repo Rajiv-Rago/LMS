@@ -3,6 +3,8 @@
 import { useEffect, useState, use } from "react";
 import Link from "next/link";
 import { useToast } from "@/lib/hooks/useToast";
+import { fetchAllPages } from "@/lib/utils/fetchAllPages";
+import IncompleteListNotice from "@/components/ui/IncompleteListNotice";
 import { Skeleton, SkeletonCard } from "@/components/ui/Skeleton";
 import Button from "@/components/ui/Button";
 import EmptyState from "@/components/ui/EmptyState";
@@ -47,6 +49,7 @@ export default function AssignmentsPage({
   const [user, setUser] = useState<User | null>(null);
   const [course, setCourse] = useState<CourseData | null>(null);
   const [accessState, setAccessState] = useState<CourseAccessState | null>(null);
+  const [incomplete, setIncomplete] = useState(false);
   const [loading, setLoading] = useState(true);
   const [showNew, setShowNew] = useState(false);
   const [filter, setFilter] = useState<"all" | AssignmentType>("all");
@@ -62,9 +65,13 @@ export default function AssignmentsPage({
   useEffect(() => {
     async function fetchData() {
       try {
-        const [userRes, assignmentsRes, courseRes] = await Promise.all([
+        const [userRes, allAssignments, courseRes] = await Promise.all([
           fetch("/api/auth/me"),
-          fetch(`/api/courses/${id}/assignments`),
+          fetchAllPages<Assignment>(
+            `/api/courses/${id}/assignments`,
+            "assignments",
+            (a) => a._id
+          ),
           fetch(`/api/courses/${id}`),
         ]);
 
@@ -79,6 +86,7 @@ export default function AssignmentsPage({
           if (courseData?.course) setCourse(courseData.course);
         }
 
+        const assignmentsRes = allAssignments.response;
         if (!assignmentsRes.ok) {
           if (assignmentsRes.status === 403 || assignmentsRes.status === 401) {
             setAccessState(resolveAccessStateFromCourse(courseRes, courseData));
@@ -90,8 +98,8 @@ export default function AssignmentsPage({
           return;
         }
 
-        const assignmentsData = await assignmentsRes.json();
-        setAssignments(assignmentsData.assignments);
+        setAssignments(allAssignments.items);
+        setIncomplete(!allAssignments.complete);
       } catch {
         setAccessState("error");
       } finally {
@@ -188,6 +196,8 @@ export default function AssignmentsPage({
           </Button>
         )}
       </div>
+
+      {incomplete && <IncompleteListNotice />}
 
       {/* Filter Tabs */}
       <div className="flex gap-1 p-1 bg-zinc-100 dark:bg-zinc-800 rounded-lg w-fit">

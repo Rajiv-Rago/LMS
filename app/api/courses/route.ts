@@ -42,12 +42,12 @@ export async function GET(request: NextRequest) {
     );
 
     let query: Record<string, unknown> = {};
-    let sort: Record<string, 1 | -1> = { createdAt: -1 };
+    let sort: Record<string, 1 | -1> = { createdAt: -1, _id: -1 };
 
     if (isCatalog) {
       query.accessLevel = "published";
       query.moderationRemovedAt = null;
-      sort = { enrolledCount: -1, createdAt: -1 };
+      sort = { enrolledCount: -1, createdAt: -1, _id: -1 };
 
       if (user) {
         query.instructor = { $ne: user.userId };

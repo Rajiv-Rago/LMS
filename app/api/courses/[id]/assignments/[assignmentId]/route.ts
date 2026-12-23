@@ -10,6 +10,7 @@ import {
   sanitizeSubmissionForViewer,
   stripQuizQuestionAnswers,
 } from "@/lib/utils/quizGrader";
+import { maxUploadBytes } from "@/lib/uploadLimits";
 import { captureException } from "@/lib/logger";
 import { deleteSubmissionFiles } from "@/lib/submissionFiles";
 
@@ -125,6 +126,7 @@ export async function GET(
     return NextResponse.json({
       assignment: assignmentData,
       submission: submissionData,
+      maxUploadBytes: maxUploadBytes(assignment.projectSettings),
       permissions: {
         canEdit: perms.canEdit,
         canSubmit: perms.isEnrolled && !perms.isInstructor,

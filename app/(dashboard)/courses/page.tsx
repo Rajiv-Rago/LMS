@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { BookOpen, RotateCcw, Trash2 } from "lucide-react";
+import { fetchAllPages } from "@/lib/utils/fetchAllPages";
+import IncompleteListNotice from "@/components/ui/IncompleteListNotice";
 import { Skeleton, SkeletonCard } from "@/components/ui/Skeleton";
 import EmptyState from "@/components/ui/EmptyState";
 import { useConfirm } from "@/lib/hooks/useConfirm";
@@ -51,11 +53,22 @@ export default function CoursesPage() {
   const [retentionDays, setRetentionDays] = useState<number | null>(null);
   const [trashOpen, setTrashOpen] = useState(false);
   const [restoringId, setRestoringId] = useState<string | null>(null);
+  const [incomplete, setIncomplete] = useState(false);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [menuOpen, setMenuOpen] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  const fetchCourses = useCallback(async () => {
+    const { response, items, complete } = await fetchAllPages<Course>(
+      "/api/courses",
+      "courses",
+      (course) => course._id
+    );
+    if (response.ok) setCourses(items);
+    setIncomplete(!complete);
+  }, []);
 
   const fetchTrash = useCallback(async () => {
     setTrashStatus("loading");
@@ -88,19 +101,14 @@ export default function CoursesPage() {
   useEffect(() => {
     async function fetchData() {
       try {
-        const [userResult, coursesResult] = await Promise.allSettled([
+        const [userResult] = await Promise.allSettled([
           fetch("/api/auth/me"),
-          fetch("/api/courses"),
+          fetchCourses().catch(() => setIncomplete(true)),
         ]);
 
         if (userResult.status === "fulfilled" && userResult.value.ok) {
           const userData = await userResult.value.json();
           setUser(userData.user);
-        }
-
-        if (coursesResult.status === "fulfilled" && coursesResult.value.ok) {
-          const coursesData = await coursesResult.value.json();
-          setCourses(coursesData.courses);
         }
       } catch {
         // Handled by error boundary
@@ -109,7 +117,7 @@ export default function CoursesPage() {
       }
     }
     void fetchData();
-  }, []);
+  }, [fetchCourses]);
 
   useEffect(() => {
     if (!user) return;
@@ -192,11 +200,7 @@ export default function CoursesPage() {
       );
       if (res.ok) {
         setTrash((prev) => prev.filter((c) => c._id !== courseId));
-        const coursesRes = await fetch("/api/courses");
-        if (coursesRes.ok) {
-          const coursesData = await coursesRes.json();
-          setCourses(coursesData.courses);
-        }
+        await fetchCourses().catch(() => setIncomplete(true));
         toast.success("Course restored");
       } else {
         const data = await res.json().catch(() => null);
@@ -273,6 +277,8 @@ export default function CoursesPage() {
           ))}
         </div>
       </div>
+
+      {incomplete && <IncompleteListNotice />}
 
       {filteredCourses.length === 0 ? (
         search || filter !== "all" ? (

@@ -50,6 +50,15 @@ const envSchema = z.object({
   // Storage provider
   STORAGE_PROVIDER: z.enum(["local", "s3"]).default("local"),
 
+  // Largest file a student may upload, in MB
+  MAX_UPLOAD_SIZE_MB: z
+    .string()
+    .default("")
+    .transform((value) => (value.trim() === "" ? 4 : Number(value)))
+    .refine((mb) => mb >= 0.1 && mb <= 100, {
+      message: "MAX_UPLOAD_SIZE_MB must be a number from 0.1 to 100",
+    }),
+
   // Queue
   QUEUE_ENABLED: z.string().default("false").transform(v => v === "true"),
   REDIS_URL: z.string().optional(),

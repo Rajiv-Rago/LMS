@@ -66,7 +66,7 @@ it.each(['openai', 'anthropic', 'cerebras', 'gemini', 'openrouter'])('validates 
 });
 
 describe('Tutor context access control for unpublished modules', () => {
-  it('blocks non-editors from lesson or module context in an unpublished module while allowing editors, admins, and shared-with users', async () => {
+  it('blocks non-editors including shared-with users from draft lesson/module context while allowing published context for shared-with and draft context for editors', async () => {
     const { user: owner, token: ownerToken } = await createTestUser();
     const { user: student, token: studentToken } = await createTestUser();
     const { user: sharedUser, token: sharedToken } = await createTestUser();
@@ -81,28 +81,32 @@ describe('Tutor context access control for unpublished modules', () => {
     const lessonInDraftModule = await Lesson.create({ title: 'Published Lesson In Draft Module', module: draftModule._id, content: 'Secret draft module lesson', isPublished: true });
     const lessonInPubModule = await Lesson.create({ title: 'Published Lesson In Pub Module', module: pubModule._id, content: 'Visible lesson', isPublished: true });
 
-    // Non-editor cannot access lesson in unpublished module via context or chat
-    const studentLessonCtx = await getContext(buildRequest('GET', `/api/ai/chat/context?courseId=${course._id}&type=lesson&entityId=${lessonInDraftModule._id}`, { token: studentToken }));
-    expect(studentLessonCtx.status).toBe(404);
+    // Non-editors (enrolled student and shared-with user) cannot access lesson or module in unpublished module via context or chat
+    for (const token of [studentToken, sharedToken]) {
+      const lessonCtx = await getContext(buildRequest('GET', `/api/ai/chat/context?courseId=${course._id}&type=lesson&entityId=${lessonInDraftModule._id}`, { token }));
+      expect(lessonCtx.status).toBe(404);
 
-    const studentLessonChat = await chat(buildRequest('POST', '/api/ai/chat', { token: studentToken, body: { courseId: course._id.toString(), lessonId: lessonInDraftModule._id.toString(), message: 'Tell me about this' } }));
-    expect(studentLessonChat.status).toBe(404);
+      const lessonChat = await chat(buildRequest('POST', '/api/ai/chat', { token, body: { courseId: course._id.toString(), lessonId: lessonInDraftModule._id.toString(), message: 'Tell me about this' } }));
+      expect(lessonChat.status).toBe(404);
+
+      const modCtx = await getContext(buildRequest('GET', `/api/ai/chat/context?courseId=${course._id}&type=module&entityId=${draftModule._id}`, { token }));
+      expect(modCtx.status).toBe(404);
+
+      const modChat = await chat(buildRequest('POST', '/api/ai/chat', { token, body: { courseId: course._id.toString(), pageContext: { type: 'module', entityId: draftModule._id.toString() }, message: 'Summarize module' } }));
+      expect(modChat.status).toBe(404);
+    }
     expect(mockChat).not.toHaveBeenCalled();
 
-    // Non-editor cannot access unpublished module via context or chat
-    const studentModCtx = await getContext(buildRequest('GET', `/api/ai/chat/context?courseId=${course._id}&type=module&entityId=${draftModule._id}`, { token: studentToken }));
-    expect(studentModCtx.status).toBe(404);
+    // Non-editors (including shared-with) CAN access published lesson in published module
+    for (const token of [studentToken, sharedToken]) {
+      const pubCtx = await getContext(buildRequest('GET', `/api/ai/chat/context?courseId=${course._id}&type=lesson&entityId=${lessonInPubModule._id}`, { token }));
+      expect(pubCtx.status).toBe(200);
+      const pubChat = await chat(buildRequest('POST', '/api/ai/chat', { token, body: { courseId: course._id.toString(), lessonId: lessonInPubModule._id.toString(), message: 'Explain published lesson' } }));
+      expect(pubChat.status).toBe(200);
+    }
 
-    const studentModChat = await chat(buildRequest('POST', '/api/ai/chat', { token: studentToken, body: { courseId: course._id.toString(), pageContext: { type: 'module', entityId: draftModule._id.toString() }, message: 'Summarize module' } }));
-    expect(studentModChat.status).toBe(404);
-    expect(mockChat).not.toHaveBeenCalled();
-
-    // Non-editor CAN access published lesson in published module
-    const studentPubCtx = await getContext(buildRequest('GET', `/api/ai/chat/context?courseId=${course._id}&type=lesson&entityId=${lessonInPubModule._id}`, { token: studentToken }));
-    expect(studentPubCtx.status).toBe(200);
-
-    // Editor, admin, and shared-with (existing behaviour preserved) can still access draft module context
-    for (const token of [ownerToken, adminToken, sharedToken]) {
+    // Editors (owner, admin) can access draft module context
+    for (const token of [ownerToken, adminToken]) {
       const lessonCtx = await getContext(buildRequest('GET', `/api/ai/chat/context?courseId=${course._id}&type=lesson&entityId=${lessonInDraftModule._id}`, { token }));
       expect(lessonCtx.status).toBe(200);
       const modCtx = await getContext(buildRequest('GET', `/api/ai/chat/context?courseId=${course._id}&type=module&entityId=${draftModule._id}`, { token }));

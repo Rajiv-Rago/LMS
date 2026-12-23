@@ -1,12 +1,16 @@
 "use client";
 
 import { useEffect, useState, use } from "react";
-import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useToast } from "@/lib/hooks/useToast";
 import { Skeleton, SkeletonCard } from "@/components/ui/Skeleton";
 import Button from "@/components/ui/Button";
 import EmptyState from "@/components/ui/EmptyState";
+import CourseAccessNotice, {
+  type CourseAccessCheckPayload,
+  type CourseAccessState,
+  resolveAccessStateFromCourse,
+} from "@/components/course/CourseAccessNotice";
 import { ClipboardList } from "lucide-react";
 
 type AssignmentType = "standard" | "quiz" | "project";
@@ -38,11 +42,11 @@ export default function AssignmentsPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = use(params);
-  const router = useRouter();
   const toast = useToast();
   const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [user, setUser] = useState<User | null>(null);
   const [course, setCourse] = useState<CourseData | null>(null);
+  const [accessState, setAccessState] = useState<CourseAccessState | null>(null);
   const [loading, setLoading] = useState(true);
   const [showNew, setShowNew] = useState(false);
   const [filter, setFilter] = useState<"all" | AssignmentType>("all");
@@ -69,24 +73,33 @@ export default function AssignmentsPage({
           setUser(userData.user);
         }
 
+        let courseData: (CourseAccessCheckPayload & { course?: CourseData }) | null = null;
         if (courseRes.ok) {
-          const courseData = await courseRes.json();
-          setCourse(courseData.course);
+          courseData = await courseRes.json();
+          if (courseData?.course) setCourse(courseData.course);
         }
 
         if (!assignmentsRes.ok) {
-          router.push(`/courses/${id}/overview`);
+          if (assignmentsRes.status === 403 || assignmentsRes.status === 401) {
+            setAccessState(resolveAccessStateFromCourse(courseRes, courseData));
+          } else if (assignmentsRes.status === 404) {
+            setAccessState("restricted");
+          } else {
+            setAccessState("error");
+          }
           return;
         }
 
         const assignmentsData = await assignmentsRes.json();
         setAssignments(assignmentsData.assignments);
-      } catch { } finally {
+      } catch {
+        setAccessState("error");
+      } finally {
         setLoading(false);
       }
     }
     fetchData();
-  }, [id, router]);
+  }, [id]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -141,6 +154,16 @@ export default function AssignmentsPage({
           ))}
         </div>
       </div>
+    );
+  }
+
+  if (accessState) {
+    return (
+      <CourseAccessNotice
+        courseId={id}
+        state={accessState}
+        resourceLabel="assignments"
+      />
     );
   }
 

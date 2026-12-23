@@ -43,10 +43,6 @@ export async function POST(
     const verifyError = requireVerifiedEmail(user);
     if (verifyError) return verifyError;
 
-    const subTier = user.role === "admin" ? "admin" as const : user.subscriptionTier;
-    const rateCheck = await enforceAIRateLimit(user.userId, subTier, "credits");
-    if (rateCheck.blocked) return rateCheck.response;
-
     const { courseId, lessonId } = await params;
 
     if (
@@ -75,7 +71,7 @@ export async function POST(
     }
 
     const perms = await getCoursePermissions(course, user);
-    if (!perms.canEdit && !perms.isSharedWith) {
+    if (!perms.canEdit) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
@@ -134,6 +130,10 @@ export async function POST(
         { status: 503 }
       );
     }
+
+    const subTier = user.role === "admin" ? "admin" as const : user.subscriptionTier;
+    const rateCheck = await enforceAIRateLimit(user.userId, subTier, "credits");
+    if (rateCheck.blocked) return rateCheck.response;
 
     // Atomic check-and-set to prevent concurrent generation
     const claimed = await Lesson.findOneAndUpdate(

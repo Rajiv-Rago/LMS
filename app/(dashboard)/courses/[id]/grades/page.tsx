@@ -1,10 +1,14 @@
 "use client";
 
 import { useEffect, useState, use } from "react";
-import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Skeleton } from "@/components/ui/Skeleton";
 import EmptyState from "@/components/ui/EmptyState";
+import CourseAccessNotice, {
+  type CourseAccessCheckPayload,
+  type CourseAccessState,
+  resolveAccessStateFromCourse,
+} from "@/components/course/CourseAccessNotice";
 import { GraduationCap } from "lucide-react";
 
 interface GradeEntry {
@@ -39,9 +43,9 @@ export default function StudentGradesPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = use(params);
-  const router = useRouter();
   const [grades, setGrades] = useState<GradeEntry[]>([]);
   const [summary, setSummary] = useState<Summary | null>(null);
+  const [accessState, setAccessState] = useState<CourseAccessState | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -50,19 +54,31 @@ export default function StudentGradesPage({
         const res = await fetch(`/api/courses/${id}/grades`);
 
         if (!res.ok) {
-          router.push(`/courses/${id}/overview`);
+          if (res.status === 403 || res.status === 401) {
+            const courseRes = await fetch(`/api/courses/${id}`).catch(() => null);
+            const courseData: CourseAccessCheckPayload | null = courseRes?.ok
+              ? await courseRes.json().catch(() => null)
+              : null;
+            setAccessState(resolveAccessStateFromCourse(courseRes, courseData));
+          } else if (res.status === 404) {
+            setAccessState("restricted");
+          } else {
+            setAccessState("error");
+          }
           return;
         }
 
         const data = await res.json();
         setGrades(data.grades);
         setSummary(data.summary);
-      } catch { } finally {
+      } catch {
+        setAccessState("error");
+      } finally {
         setLoading(false);
       }
     }
     fetchData();
-  }, [id, router]);
+  }, [id]);
 
   if (loading) {
     return (
@@ -81,6 +97,16 @@ export default function StudentGradesPage({
           ))}
         </div>
       </div>
+    );
+  }
+
+  if (accessState) {
+    return (
+      <CourseAccessNotice
+        courseId={id}
+        state={accessState}
+        resourceLabel="your grades"
+      />
     );
   }
 

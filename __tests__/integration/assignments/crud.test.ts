@@ -71,7 +71,7 @@ describe("Assignment CRUD", () => {
       expect(data.assignments[0].title).toBe("Published");
     });
 
-    it("returns 200 for non-enrolled users on published course", async () => {
+    it("returns 403 for non-enrolled users on published course", async () => {
       const { user: teacher } = await createTestUser({ role: "user" });
       const { token: outsiderToken } = await createTestUser({ role: "user" });
       const { course } = await createTestCourse(teacher._id, { isPublished: true });
@@ -84,7 +84,7 @@ describe("Assignment CRUD", () => {
       });
       const { status } = await parseResponse(response);
 
-      expect(status).toBe(200);
+      expect(status).toBe(403);
     });
 
     it("returns 404 for non-existent course", async () => {

@@ -186,12 +186,16 @@ describe("lesson actions and resource refresh", () => {
     await screen.findByRole("link", { name: "Practice" });
     expect((global.fetch as jest.Mock).mock.calls.filter(([url]) => String(url).endsWith("/resources"))).toHaveLength(0);
   });
-  it("offers feedback to shared users while reserving replacement for editors", async () => {
+  it("hides feedback, editing, undo and resource refresh from shared users and skips automatic resource search", async () => {
     permissions = { canEdit: false, isSharedWith: true };
+    currentLesson.learningResources = [];
     render(<LessonDetailPage params={params} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Lesson actions" }));
-    expect(screen.getByRole("menuitem", { name: "Improve this lesson" })).toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: "Replace with YouTube video" })).not.toBeInTheDocument();
+    await screen.findByText("Original body");
+    expect(screen.queryByRole("button", { name: "Lesson actions" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Refresh resources|Find resources/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument();
+    expect((global.fetch as jest.Mock).mock.calls.filter(([url]) => String(url).endsWith("/resources"))).toHaveLength(0);
+    expect((global.fetch as jest.Mock).mock.calls.filter(([url]) => String(url) === "/api/ai/credits")).toHaveLength(0);
   });
   it("keeps recovery controls available for an empty failed text lesson", async () => {
     currentLesson = { ...currentLesson, content: "", generationStatus: "failed" };

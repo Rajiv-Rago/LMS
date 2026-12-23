@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { dbConnect } from "@/lib/db";
 import { Course, Assignment, Submission } from "@/lib/models";
 import { authenticate } from "@/lib/auth";
-import { getCoursePermissions } from "@/lib/auth/coursePermissions";
+import { getCoursePermissions, canReadCourseAssignments } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import {
   assignmentScore,
@@ -52,7 +52,7 @@ export async function GET(
 
     const perms = await getCoursePermissions(course, user);
 
-    if (!perms.canView) {
+    if (!canReadCourseAssignments(perms)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 

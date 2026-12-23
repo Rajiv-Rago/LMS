@@ -136,7 +136,7 @@ describe("POST /api/courses/ai/[courseId]/lessons/[lessonId]/revert", () => {
     expect((await Lesson.findById(second.lesson._id))?.content).toBe("New content after regeneration");
   });
 
-  it("swaps content for sharedWith user", async () => {
+  it("returns 403 for sharedWith user without mutating the lesson", async () => {
     const { user: owner } = await createTestUser({ role: "user" });
     const { user: sharedUser, token: sharedToken } = await createTestUser({
       role: "user",
@@ -160,14 +160,13 @@ describe("POST /api/courses/ai/[courseId]/lessons/[lessonId]/revert", () => {
         lessonId: lesson._id.toString(),
       }),
     });
-    const { status, data } = await parseResponse<{
-      lesson: { content: string };
-    }>(response);
+    const { status, data } = await parseResponse<{ error: string }>(response);
 
-    expect(status).toBe(200);
-    expect(data.lesson.content).toBe("Original content before regeneration");
-    expect(JSON.stringify(data)).not.toContain("private instructor note");
-    expect(JSON.stringify(data)).not.toContain("private outline");
+    expect(status).toBe(403);
+    expect(data.error).toBe("Forbidden");
+    const unchanged = await Lesson.findById(lesson._id);
+    expect(unchanged?.content).toBe("New content after regeneration");
+    expect(unchanged?.previousContent).toBe("Original content before regeneration");
   });
 
   it("returns 403 for enrolled-only user", async () => {

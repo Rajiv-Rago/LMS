@@ -38,9 +38,23 @@ it('rejects unpublished module context for non-editors but allows editors', asyn
   const context = await resolveTutorContext(course as never, { type: 'module', entityId: validId }, true);
   expect(context.pageTitle).toBe('Draft Module');
 });
-it('includes assignment instructions without answer keys or submissions', async () => {
+it('rejects assignment context with 403 when caller cannot read assignments', async () => {
+  await expect(
+    resolveTutorContext(course as never, { type: 'assignment', entityId: validId }, false, false)
+  ).rejects.toMatchObject({ message: 'Forbidden', status: 403 });
+  expect(Assignment.findOne).not.toHaveBeenCalled();
+});
+it('includes assignment instructions without answer keys or submissions when assignment access is granted', async () => {
   (Assignment.findOne as jest.Mock).mockResolvedValue({ title: 'Quiz', isPublished: true, description: 'Topic', instructions: 'Instructions', questions: [{ correctAnswer: 'SECRET' }], submissions: ['PRIVATE'] });
-  const context = await resolveTutorContext(course as never, { type: 'assignment', entityId: validId });
+  const context = await resolveTutorContext(course as never, { type: 'assignment', entityId: validId }, false, true);
   expect(context.pageContent).toContain('Instructions');
   expect(JSON.stringify(context)).not.toMatch(/SECRET|PRIVATE/);
+});
+it('rejects unpublished assignment for non-editors even when assignment reading is allowed', async () => {
+  (Assignment.findOne as jest.Mock).mockResolvedValue({ title: 'Draft Quiz', isPublished: false, description: 'Secret', instructions: 'Secret' });
+  await expect(
+    resolveTutorContext(course as never, { type: 'assignment', entityId: validId }, false, true)
+  ).rejects.toThrow('Assignment not found');
+  const context = await resolveTutorContext(course as never, { type: 'assignment', entityId: validId }, true, true);
+  expect(context.pageTitle).toBe('Draft Quiz');
 });

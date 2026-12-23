@@ -440,6 +440,34 @@ describe("Assignment CRUD", () => {
       expect(data.assignment.questions[0]).not.toHaveProperty("explanation");
     });
 
+    it("strips quiz answers after a quiz changes to another type", async () => {
+      const { user: teacher } = await createTestUser({ role: "user" });
+      const { user: student, token } = await createTestUser({ role: "user" });
+      const { course } = await createTestCourse(teacher._id, { isPublished: true });
+      await createTestEnrollment(course._id, student._id);
+      const { assignment } = await createTestQuizAssignment(course._id, { isPublished: true });
+      const Assignment = (await import("@/lib/models/Assignment")).default;
+      await Assignment.updateOne(
+        { _id: assignment._id },
+        { $set: { assignmentType: "standard" } }
+      );
+
+      const response = await GET_ONE(
+        buildRequest("GET", `/api/courses/${course._id}/assignments/${assignment._id}`, { token }),
+        {
+          params: Promise.resolve({
+            id: course._id.toString(),
+            assignmentId: assignment._id.toString(),
+          }),
+        }
+      );
+      const { status, data } = await parseResponse<{ assignment: unknown }>(response);
+
+      expect(status).toBe(200);
+      expect(JSON.stringify(data)).not.toContain("correctAnswer");
+      expect(JSON.stringify(data)).not.toContain("explanation");
+    });
+
     it("returns 404 for unpublished assignment viewed by student", async () => {
       const { user: teacher } = await createTestUser({ role: "user" });
       const { user: student, token: studentToken } = await createTestUser({ role: "user" });

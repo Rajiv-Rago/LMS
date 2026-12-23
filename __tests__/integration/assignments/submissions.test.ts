@@ -678,7 +678,47 @@ describe("Submissions", () => {
       expect(data.permissions.canEdit).toBe(true);
     });
 
-    it("returns 403 for other students viewing submission", async () => {
+    it("lets an instructor view work from a deleted account", async () => {
+      const { user: teacher, token } = await createTestUser({ role: "user" });
+      const { user: student } = await createTestUser({ role: "user" });
+      const { course } = await createTestCourse(teacher._id, { isPublished: true });
+      const { assignment } = await createTestAssignment(course._id, { isPublished: true });
+
+      const Submission = (await import("@/lib/models/Submission")).default;
+      const submission = await Submission.create({
+        assignment: assignment._id,
+        student: student._id,
+        content: "Kept work",
+        status: "submitted",
+        submittedAt: new Date(),
+      });
+      const User = (await import("@/lib/models/User")).default;
+      await User.updateOne({ _id: student._id }, { $set: { deletedAt: new Date() } });
+
+      const response = await GET_SUBMISSION(
+        buildRequest(
+          "GET",
+          `/api/courses/${course._id}/assignments/${assignment._id}/submissions/${submission._id}`,
+          { token }
+        ),
+        {
+          params: Promise.resolve({
+            id: course._id.toString(),
+            assignmentId: assignment._id.toString(),
+            submissionId: submission._id.toString(),
+          }),
+        }
+      );
+      const { status, data } = await parseResponse<{
+        submission: { content: string; student: unknown };
+      }>(response);
+
+      expect(status).toBe(200);
+      expect(data.submission.content).toBe("Kept work");
+      expect(data.submission.student).toBeNull();
+    });
+
+    it("returns 404 for other students viewing submission", async () => {
       const { user: teacher } = await createTestUser({ role: "user" });
       const { user: student } = await createTestUser({ role: "user" });
       const { token: otherToken } = await createTestUser({ role: "user" });
@@ -710,7 +750,7 @@ describe("Submissions", () => {
       });
       const { status } = await parseResponse(response);
 
-      expect(status).toBe(403);
+      expect(status).toBe(404);
     });
 
     it("strips per-question quiz results for student when showCorrectAnswers is false, but preserves them for editors", async () => {

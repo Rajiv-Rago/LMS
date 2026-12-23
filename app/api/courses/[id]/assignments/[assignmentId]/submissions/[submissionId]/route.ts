@@ -62,6 +62,7 @@ export async function GET(
     const submission = await Submission.findOne({
       _id: submissionId,
       assignment: assignmentId,
+      ...(perms.canEdit ? {} : { student: user.userId }),
     })
       .populate("student", "name email")
       .populate("assignment", "title points dueDate")
@@ -74,11 +75,9 @@ export async function GET(
       );
     }
 
-    const isSubmissionOwner = submission.student._id.toString() === user.userId;
-
-    if (!perms.canEdit && !isSubmissionOwner) {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-    }
+    // student is null when that account has been deleted
+    const isSubmissionOwner =
+      submission.student?._id.toString() === user.userId;
 
     return NextResponse.json({
       submission: sanitizeSubmissionForViewer(submission, assignment, perms.canEdit),

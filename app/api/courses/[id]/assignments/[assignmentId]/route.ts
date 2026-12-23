@@ -103,11 +103,8 @@ export async function GET(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const assignmentData: any = assignment.toObject();
 
-    if (
-      assignment.assignmentType === "quiz" &&
-      !perms.canEdit &&
-      assignment.questions
-    ) {
+    // Questions can outlive a change of assignment type
+    if (!perms.canEdit && assignment.questions) {
       assignmentData.questions = stripQuizQuestionAnswers(assignment.questions);
     }
 

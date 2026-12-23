@@ -5,7 +5,7 @@ import { z } from "zod";
 import { authenticate, requireCsrf, requireVerifiedEmail } from "@/lib/auth";
 import { dbConnect } from "@/lib/db";
 import { checkOwnedCourseLimit } from "@/lib/courseTrash";
-import { enqueueJob } from "@/lib/queue";
+import { enqueueChargedJob } from "@/lib/queue/enqueueCharged";
 import { enforceAIRateLimit, addRateLimitHeaders } from "@/lib/ai/rateLimit";
 import { resolveProvider } from "@/lib/ai/utils/providerResolver";
 import { captureException } from "@/lib/logger";
@@ -69,13 +69,6 @@ export async function POST(request: NextRequest) {
         { status: 429 }
       );
     }
-    const rateCheck = await enforceAIRateLimit(
-      user.userId,
-      subTier,
-      "credits"
-    );
-    if (rateCheck.blocked) return rateCheck.response;
-
     const resolved = resolveProvider({ requestTier: tier, requestProvider: provider, requestModel: model });
     if (!resolved) {
       captureException(new Error("Provider not configured"), {
@@ -92,7 +85,15 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const jobId = await enqueueJob({
+    // Charge last, once the request is known to be valid
+    const rateCheck = await enforceAIRateLimit(
+      user.userId,
+      subTier,
+      "credits"
+    );
+    if (rateCheck.blocked) return rateCheck.response;
+
+    const jobId = await enqueueChargedJob({
       type: "ai.generate-syllabus",
       data: {
         topic,
@@ -109,7 +110,7 @@ export async function POST(request: NextRequest) {
         model,
       },
       userId: user.userId,
-    });
+    }, subTier, rateCheck.result);
 
     const jsonResponse = NextResponse.json({ jobId }, { status: 202 });
     jsonResponse.headers.set(CORRELATION_HEADER, correlationId);

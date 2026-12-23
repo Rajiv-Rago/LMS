@@ -19,6 +19,7 @@ jest.mock("@/lib/ai/rateLimit", () => ({
     },
   }),
   addRateLimitHeaders: jest.fn(),
+  refundAIRateLimit: jest.fn().mockResolvedValue(undefined),
 }));
 
 jest.mock("@/lib/ai/utils/providerResolver", () => ({
@@ -31,7 +32,7 @@ jest.mock("@/lib/ai/utils/providerResolver", () => ({
 
 import { POST } from "@/app/api/courses/generate/route";
 import { enqueueJob } from "@/lib/queue";
-import { enforceAIRateLimit } from "@/lib/ai/rateLimit";
+import { enforceAIRateLimit, refundAIRateLimit } from "@/lib/ai/rateLimit";
 import { resolveProvider } from "@/lib/ai/utils/providerResolver";
 import { NextResponse } from "next/server";
 
@@ -225,5 +226,27 @@ describe("POST /api/courses/generate", () => {
 
     expect(status).toBe(503);
     expect(data.error).toMatch(/unavailable/i);
+    expect(enforceAIRateLimit).not.toHaveBeenCalled();
+  });
+
+  it("returns the credit when the job cannot be queued", async () => {
+    (enqueueJob as jest.Mock).mockRejectedValueOnce(new Error("queue down"));
+
+    const { user, token } = await createTestUser();
+    const response = await POST(
+      buildRequest("POST", "/api/courses/generate", {
+        token,
+        body: { topic: "Python basics", skillLevel: "beginner" },
+      })
+    );
+
+    expect(response.status).toBe(500);
+    expect(refundAIRateLimit).toHaveBeenCalledTimes(1);
+    expect((refundAIRateLimit as jest.Mock).mock.calls[0].slice(0, 4)).toEqual([
+      user._id.toString(),
+      user.subscriptionTier,
+      "credits",
+      1,
+    ]);
   });
 });

@@ -4,6 +4,7 @@ import { Course, Assignment, Submission } from "@/lib/models";
 import { authenticate } from "@/lib/auth";
 import { getCoursePermissions, canReadCourseAssignments } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
+import { displayedGrade, finalizeExpiredQuiz } from "@/lib/utils/quizGrader";
 import { captureException } from "@/lib/logger";
 
 export async function GET(
@@ -45,10 +46,17 @@ export async function GET(
       student: user.userId,
     });
 
-    const submissionMap = new Map<string, typeof submissions[0]>();
-    submissions.forEach((sub) => {
-      submissionMap.set(sub.assignment.toString(), sub);
-    });
+    const submissionMap = new Map<string, (typeof submissions)[number]>();
+    const quizzes = new Map(
+      assignments
+        .filter((a) => a.assignmentType === "quiz")
+        .map((a) => [a._id.toString(), a])
+    );
+    for (const sub of submissions) {
+      const quiz = quizzes.get(sub.assignment.toString());
+      const resolved = quiz ? await finalizeExpiredQuiz(sub, quiz) : sub;
+      submissionMap.set(resolved.assignment.toString(), resolved);
+    }
 
     const grades = assignments.map((assignment) => {
       const submission = submissionMap.get(assignment._id.toString());
@@ -64,7 +72,7 @@ export async function GET(
           ? {
               _id: submission._id,
               status: submission.status,
-              grade: submission.grade,
+              grade: displayedGrade(submission, assignment),
               feedback: submission.feedback,
               submittedAt: submission.submittedAt,
               gradedAt: submission.gradedAt,
@@ -74,8 +82,13 @@ export async function GET(
     });
 
     const totalPoints = assignments.reduce((sum, a) => sum + a.points, 0);
-    const earnedPoints = submissions.reduce((sum, s) => sum + (s.grade || 0), 0);
-    const gradedCount = submissions.filter((s) => s.grade !== undefined).length;
+    const earnedPoints =
+      Math.round(
+        grades.reduce((sum, row) => sum + (row.submission?.grade ?? 0), 0) * 100
+      ) / 100;
+    const gradedCount = grades.filter(
+      (row) => row.submission?.grade !== undefined
+    ).length;
 
     return NextResponse.json({
       grades,

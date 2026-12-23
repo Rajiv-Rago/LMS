@@ -6,6 +6,7 @@ import { authenticate, requireCsrf } from "@/lib/auth";
 import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import { captureException } from "@/lib/logger";
+import { sanitizeSubmissionForViewer } from "@/lib/utils/quizGrader";
 import { sendNotification } from "@/lib/notifications";
 import { parsePagination, paginationMeta } from "@/lib/utils/pagination";
 import { httpUrl } from "@/lib/validation/commonSchemas";
@@ -48,12 +49,12 @@ export async function GET(
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
-    const assignmentExists = await Assignment.exists({
-      _id: assignmentId,
-      course: id,
-    });
+    const assignment = await Assignment.findOne(
+      { _id: assignmentId, course: id },
+      "points questions.points"
+    );
 
-    if (!assignmentExists) {
+    if (!assignment) {
       return NextResponse.json(
         { error: "Assignment not found" },
         { status: 404 }
@@ -73,7 +74,10 @@ export async function GET(
     ]);
 
     return NextResponse.json({
-      submissions,
+      // Scales quiz grades stored before scaling was introduced
+      submissions: submissions.map((s) =>
+        sanitizeSubmissionForViewer(s, assignment, true)
+      ),
       pagination: paginationMeta(total, page, limit),
     });
   } catch (error) {
@@ -211,7 +215,17 @@ export async function POST(
       });
     }
 
-    return NextResponse.json({ submission }, { status: submission.isNew ? 201 : 200 });
+    // A quiz converted to another type still carries its attempts
+    return NextResponse.json(
+      {
+        submission: sanitizeSubmissionForViewer(
+          submission,
+          assignment,
+          perms.canEdit
+        ),
+      },
+      { status: submission.isNew ? 201 : 200 }
+    );
   } catch (error) {
     captureException(error, { operation: "Create submission error" });
     return NextResponse.json(

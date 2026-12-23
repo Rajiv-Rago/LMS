@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 
 interface QuizTimerProps {
   initialSeconds: number;
@@ -26,22 +26,31 @@ export default function QuizTimer({
     return `${minutes}:${secs.toString().padStart(2, "0")}`;
   }, []);
 
+  // Monotonic, so changing the device clock does not move the deadline
+  const [deadline] = useState(() => performance.now() + initialSeconds * 1000);
+  const fired = useRef(false);
+  const onTimeUpRef = useRef(onTimeUp);
+
   useEffect(() => {
-    if (isPaused || seconds <= 0) return;
+    onTimeUpRef.current = onTimeUp;
+  }, [onTimeUp]);
 
-    const interval = setInterval(() => {
-      setSeconds((prev) => {
-        if (prev <= 1) {
-          clearInterval(interval);
-          onTimeUp();
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
+  useEffect(() => {
+    if (isPaused || fired.current) return;
 
+    function tick() {
+      const left = Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
+      setSeconds(left);
+      if (left === 0 && !fired.current) {
+        fired.current = true;
+        onTimeUpRef.current();
+      }
+    }
+
+    tick();
+    const interval = setInterval(tick, 250);
     return () => clearInterval(interval);
-  }, [isPaused, seconds, onTimeUp]);
+  }, [deadline, isPaused]);
 
   // Determine urgency level for styling
   const isUrgent = seconds <= 60; // Last minute

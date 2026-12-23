@@ -91,7 +91,7 @@ Sessions belong to their user. Sessions for courses the user can no longer view,
 
 ## Account deletion
 
-Deleting an account removes its enrolments, chats, notifications, sessions, submitted text and uploaded files, and anonymises the profile. Grades and quiz attempts stay with the course under "Deleted User".
+Deleting an account removes its enrolments, chats, notifications, sessions, submitted text and uploaded files, and anonymises the profile. Grades and quiz attempts stay with the course under "Deleted User". Stored files are removed after the account is deleted; a storage failure is logged and not retried.
 
 - Enforced in: `app/api/users/me/delete/route.ts`.
 - Tested in: `__tests__/integration/account/deletion.test.ts` ("removes uploaded files with the account when storage %s").

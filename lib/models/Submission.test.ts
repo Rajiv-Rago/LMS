@@ -4,6 +4,8 @@ import Submission from "./Submission";
 
 beforeAll(async () => {
   await connectTestDb();
+  // Wait for the unique index, or the duplicate test races its creation
+  await Submission.init();
 }, 30000);
 
 afterEach(async () => {

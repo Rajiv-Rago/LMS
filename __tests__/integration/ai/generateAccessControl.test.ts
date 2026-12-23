@@ -360,6 +360,17 @@ describe("GET /api/ai/generate and GET /api/ai/generate/[contentId] access contr
     });
     await Course.findByIdAndUpdate(deletedCourse._id, { deletedAt: new Date() });
 
+    // Content can also outlive a course that was purged from the trash
+    const purgedContent = await AIGeneratedContent.create({
+      course: new mongoose.Types.ObjectId(),
+      generatedBy: f.editor._id,
+      contentType: "summary",
+      title: "Purged Course Content",
+      content: "Should not appear",
+      provider: "openai",
+      approvalStatus: "approved",
+    });
+
     // Admin sees BOTH their own course content AND editor's course content
     const adminRes = await listGenerated(
       buildRequest("GET", "/api/ai/generate", { token: f.adminToken })
@@ -371,6 +382,7 @@ describe("GET /api/ai/generate and GET /api/ai/generate/[contentId] access contr
     expect(adminReturnedIds).toContain(f.items.courseLevelApproved._id.toString());
     expect(adminReturnedIds).toContain(f.items.courseLevelPending._id.toString());
     expect(adminReturnedIds).not.toContain(deletedContent._id.toString());
+    expect(adminReturnedIds).not.toContain(purgedContent._id.toString());
 
     // Non-admin editor only sees content for courses they own/instruct
     const editorRes = await listGenerated(

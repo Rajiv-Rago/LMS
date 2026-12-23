@@ -260,11 +260,7 @@ export async function GET(request: NextRequest) {
         query.approvalStatus = status;
       }
     } else {
-      if (user.role === "admin") {
-        query.course = {
-          $nin: await Course.distinct("_id", { deletedAt: { $ne: null } }),
-        };
-      } else {
+      if (user.role !== "admin") {
         const courses = await Course.find({
           $or: [
             { instructor: user.userId },
@@ -292,7 +288,10 @@ export async function GET(request: NextRequest) {
       .populate("generatedBy", "name")
       .sort({ createdAt: -1 });
 
-    return NextResponse.json({ contents });
+    // Populated course is null once the course is in the trash or purged
+    return NextResponse.json({
+      contents: contents.filter((content) => content.course),
+    });
   } catch (error) {
     captureException(error, { operation: "Get generated content error", correlationId });
     return NextResponse.json(

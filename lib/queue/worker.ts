@@ -31,6 +31,7 @@ async function processJob(jobId: string): Promise<void> {
       const result = await handler({
         ...((job.data as Record<string, unknown>) || {}),
         userId: job.userId.toString(),
+        jobId: job._id.toString(),
       });
       job.status = "completed";
       job.result = result;

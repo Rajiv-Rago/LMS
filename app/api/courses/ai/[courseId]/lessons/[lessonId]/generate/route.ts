@@ -20,7 +20,8 @@ import { ErrorCodes } from "@/lib/telemetry/errorCodes";
 import { AIProviderError } from "@/lib/ai/errors";
 import {
   LESSON_STREAM_TIMEOUT_MS,
-  availableLessonGenerationFilter,
+  availableLessonClaimFilter,
+  isAuthoredLesson,
   validateGeneratedLessonContent,
   wasLessonPreviouslyCompleted,
 } from "@/lib/utils/lessonGeneration";
@@ -158,22 +159,14 @@ export async function POST(
       previousLessonsSummary = previousLessonsSummary.slice(-MAX_SUMMARY_LENGTH);
     }
 
-    // Atomic check-and-set to prevent concurrent generation.
+    // Atomic check-and-set to prevent concurrent generation or resource refresh.
     // Do NOT overwrite generationConfig or Undo snapshots until new content is validated and saved,
-    // so failed, timed-out or aborted regenerations leave a completed lesson intact.
+    // so failed, timed-out or aborted regenerations leave a completed or authored lesson intact.
     const claimTimestamp = new Date();
     const previousLesson = await Lesson.findOneAndUpdate(
       {
         _id: lessonId,
-        ...availableLessonGenerationFilter(claimTimestamp.getTime()),
-        $and: [
-          {
-            $or: [
-              { resourceRefreshStartedAt: null },
-              { resourceRefreshStartedAt: { $lt: new Date(claimTimestamp.getTime() - 120000) } },
-            ],
-          },
-        ],
+        ...availableLessonClaimFilter(claimTimestamp.getTime()),
       },
       {
         $set: {
@@ -192,7 +185,8 @@ export async function POST(
     }
 
     const wasCompleted = wasLessonPreviouslyCompleted(previousLesson);
-    const fallbackStatus = wasCompleted ? "completed" : "failed";
+    const wasAuthored = isAuthoredLesson(previousLesson);
+    const shouldPreserveStatus = wasCompleted || wasAuthored;
 
     // A late/disconnected request must never overwrite a newer retry or edit.
     const claimFilter = {
@@ -201,10 +195,13 @@ export async function POST(
       updatedAt: claimTimestamp,
     };
     const releaseClaim = async () => {
-      const res = await Lesson.updateOne(claimFilter, {
-        $set: { generationStatus: fallbackStatus },
-      });
-      if (res.modifiedCount > 0 && !wasCompleted) {
+      const update = wasCompleted
+        ? { $set: { generationStatus: "completed" } }
+        : wasAuthored
+          ? { $unset: { generationStatus: 1 } }
+          : { $set: { generationStatus: "failed" } };
+      const res = await Lesson.updateOne(claimFilter, update);
+      if (res.modifiedCount > 0 && !shouldPreserveStatus) {
         await recalculateModuleStatus(courseModule._id.toString()).catch(() => {});
       }
       return res;

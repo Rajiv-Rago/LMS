@@ -30,7 +30,11 @@ export async function calculateModuleStatus(
         },
       ],
     }),
-    Lesson.countDocuments({ module: moduleId, generationStatus: "skeleton" }),
+    Lesson.countDocuments({
+      module: moduleId,
+      generationStatus: "skeleton",
+      contentType: { $nin: ["video", "file"] },
+    }),
     Lesson.countDocuments({
       module: moduleId,
       generationStatus: "generating",

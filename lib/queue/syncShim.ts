@@ -62,6 +62,7 @@ export class SyncShim implements QueueAdapter {
     handler({
       ...options.data,
       userId: options.userId,
+      jobId: id,
     }).then(
       async (result) => {
         if (useDb) {

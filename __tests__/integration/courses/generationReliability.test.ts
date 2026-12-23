@@ -1,4 +1,4 @@
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { connectTestDb, clearTestDb, disconnectTestDb } from "../../helpers/db";
 import {
   createTestUser,
@@ -8,9 +8,11 @@ import {
 import { buildRequest, parseResponse } from "../../helpers/api";
 import { AUTHJS_SESSION_COOKIE } from "../../helpers/authjsToken";
 import { Lesson, Module } from "@/lib/models";
+import AIUsage from "@/lib/models/AIUsage";
 import {
   LESSON_GENERATION_LEASE_MS,
   LESSON_STREAM_TIMEOUT_MS,
+  MODULE_GENERATION_LEASE_MS,
 } from "@/lib/utils/lessonGeneration";
 import {
   calculateModuleStatus,
@@ -23,20 +25,26 @@ jest.mock("@/lib/queue", () => ({
   enqueueJob: jest.fn().mockResolvedValue("mock-job-id-123"),
 }));
 
-jest.mock("@/lib/ai/rateLimit", () => ({
-  enforceAIRateLimit: jest.fn().mockResolvedValue({
-    blocked: false,
-    result: {
-      allowed: true,
-      limit: 50,
-      used: 1,
-      remaining: 49,
-      cost: 1,
-      resetAt: new Date().toISOString(),
-    },
-  }),
-  addRateLimitHeaders: jest.fn(),
-}));
+jest.mock("@/lib/ai/rateLimit", () => {
+  const actual = jest.requireActual("@/lib/ai/rateLimit");
+  return {
+    ...actual,
+    enforceAIRateLimit: jest.fn().mockResolvedValue({
+      blocked: false,
+      result: {
+        allowed: true,
+        limit: 50,
+        used: 1,
+        remaining: 49,
+        cost: 1,
+        resetAt: new Date().toISOString(),
+        dateKey: new Date().toISOString().slice(0, 10),
+      },
+    }),
+    addRateLimitHeaders: jest.fn(),
+    refundAIRateLimit: jest.fn().mockResolvedValue(undefined),
+  };
+});
 
 jest.mock("@/lib/ai/utils/providerResolver", () => ({
   resolveProvider: jest.fn().mockReturnValue({
@@ -64,7 +72,7 @@ import { POST as generateLessonPOST } from "@/app/api/courses/ai/[courseId]/less
 import { POST as generateModulePOST } from "@/app/api/courses/ai/[courseId]/modules/[moduleId]/generate/route";
 import { POST as generateAllPOST } from "@/app/api/courses/ai/[courseId]/generate-all/route";
 import { enqueueJob } from "@/lib/queue";
-import { enforceAIRateLimit } from "@/lib/ai/rateLimit";
+import { enforceAIRateLimit, refundAIRateLimit } from "@/lib/ai/rateLimit";
 
 beforeAll(async () => {
   await connectTestDb();
@@ -650,5 +658,244 @@ describe("Module and course-wide generation credit charging (Requirement 3)", ()
     expect(enforceAIRateLimit).not.toHaveBeenCalled();
     expect(enqueueJob).not.toHaveBeenCalled();
     expect((await Module.findById(mod._id))?.contentStatus).toBe("completed");
+  });
+
+  it("prevents double charging on two simultaneous module generation requests", async () => {
+    const { user, token } = await createTestUser();
+    const { course, mod } = await createCourseWithModule(user._id.toString(), "skeleton");
+
+    await Lesson.create([
+      { title: "L1", module: mod._id, contentType: "text", content: "", generationStatus: "skeleton", order: 0, isPublished: true },
+      { title: "L2", module: mod._id, contentType: "text", content: "", generationStatus: "skeleton", order: 1, isPublished: true },
+    ]);
+
+    const invoke = () =>
+      generateModulePOST(
+        buildRequest("POST", `/api/courses/ai/${course._id}/modules/${mod._id}/generate`, {
+          token,
+          body: {},
+        }),
+        { params: Promise.resolve({ courseId: course._id.toString(), moduleId: mod._id.toString() }) }
+      );
+
+    const [resA, resB] = await Promise.all([invoke(), invoke()]);
+    const statuses = [resA.status, resB.status].sort((a, b) => a - b);
+
+    expect(statuses).toEqual([202, 409]);
+    expect(enforceAIRateLimit).toHaveBeenCalledTimes(1);
+    expect(enforceAIRateLimit).toHaveBeenCalledWith(
+      user._id.toString(),
+      expect.any(String),
+      "credits",
+      2
+    );
+    expect(enqueueJob).toHaveBeenCalledTimes(1);
+    expect((await Module.findById(mod._id))?.contentStatus).toBe("generating");
+  });
+
+  it("prevents double charging on two simultaneous generate-all requests and charges only for reserved modules", async () => {
+    const { user, token } = await createTestUser();
+    const { course, mod: mod1 } = await createCourseWithModule(user._id.toString(), "skeleton");
+    const { module: mod2 } = await createTestModule(course._id, { title: "Module 2", order: 1, isPublished: true });
+    mod2.contentStatus = "skeleton";
+    await mod2.save();
+
+    await Lesson.create([
+      { title: "M1L1", module: mod1._id, contentType: "text", content: "", generationStatus: "skeleton", order: 0, isPublished: true },
+      { title: "M2L1", module: mod2._id, contentType: "text", content: "", generationStatus: "skeleton", order: 0, isPublished: true },
+      { title: "M2L2", module: mod2._id, contentType: "text", content: "", generationStatus: "skeleton", order: 1, isPublished: true },
+    ]);
+
+    const invoke = () =>
+      generateAllPOST(
+        buildRequest("POST", `/api/courses/ai/${course._id}/generate-all`, {
+          token,
+          body: {},
+        }),
+        { params: Promise.resolve({ courseId: course._id.toString() }) }
+      );
+
+    const [resA, resB] = await Promise.all([invoke(), invoke()]);
+    const statuses = [resA.status, resB.status].sort((a, b) => a - b);
+
+    // Either one request reserves all modules (202 + 409) or they partition disjoint modules,
+    // but total charged credits across both must equal exactly 3 (never double-charged).
+    const totalCharged = (enforceAIRateLimit as jest.Mock).mock.calls.reduce(
+      (sum, call) => sum + (call[3] as number),
+      0
+    );
+    expect(totalCharged).toBe(3);
+    expect(enqueueJob).toHaveBeenCalledTimes(2);
+    expect(statuses[0]).toBe(202);
+    expect([202, 409]).toContain(statuses[1]);
+  });
+
+  it("releases module reservation when rate limit blocks and refunds credits when enqueue fails", async () => {
+    const { user, token } = await createTestUser();
+    const { course, mod } = await createCourseWithModule(user._id.toString(), "failed");
+
+    await Lesson.create([
+      { title: "L1", module: mod._id, contentType: "text", content: "", generationStatus: "failed", order: 0, isPublished: true },
+      { title: "L2", module: mod._id, contentType: "text", content: "", generationStatus: "skeleton", order: 1, isPublished: true },
+    ]);
+
+    // Case 1: credit check blocks -> reservation must be released back to "failed"
+    (enforceAIRateLimit as jest.Mock).mockResolvedValueOnce({
+      blocked: true,
+      response: NextResponse.json({ error: "Rate limited" }, { status: 429 }),
+    });
+    const blockedRes = await generateModulePOST(
+      buildRequest("POST", `/api/courses/ai/${course._id}/modules/${mod._id}/generate`, {
+        token,
+        body: {},
+      }),
+      { params: Promise.resolve({ courseId: course._id.toString(), moduleId: mod._id.toString() }) }
+    );
+    expect(blockedRes.status).toBe(429);
+    expect((await Module.findById(mod._id))?.contentStatus).toBe("failed");
+    expect(enqueueJob).not.toHaveBeenCalled();
+
+    // Case 2: enqueueJob throws after charging -> reservation released AND credits refunded
+    (enqueueJob as jest.Mock).mockRejectedValueOnce(new Error("Queue offline"));
+    const failRes = await generateModulePOST(
+      buildRequest("POST", `/api/courses/ai/${course._id}/modules/${mod._id}/generate`, {
+        token,
+        body: {},
+      }),
+      { params: Promise.resolve({ courseId: course._id.toString(), moduleId: mod._id.toString() }) }
+    );
+    expect(failRes.status).toBe(500);
+    expect((await Module.findById(mod._id))?.contentStatus).toBe("failed");
+    expect(refundAIRateLimit).toHaveBeenCalledWith(
+      user._id.toString(),
+      expect.any(String),
+      "credits",
+      2,
+      expect.any(String)
+    );
+  });
+
+  it("reclaims an expired module reservation lease so a crashed job cannot lock a module forever", async () => {
+    const { user, token } = await createTestUser();
+    const { course, mod } = await createCourseWithModule(user._id.toString(), "skeleton");
+
+    await Lesson.create({
+      title: "L1",
+      module: mod._id,
+      contentType: "text",
+      content: "",
+      generationStatus: "skeleton",
+      order: 0,
+      isPublished: true,
+    });
+
+    await Module.updateOne(
+      { _id: mod._id },
+      {
+        $set: {
+          contentStatus: "generating",
+          updatedAt: new Date(Date.now() - MODULE_GENERATION_LEASE_MS - 1000),
+        },
+      },
+      { timestamps: false }
+    );
+
+    const res = await generateModulePOST(
+      buildRequest("POST", `/api/courses/ai/${course._id}/modules/${mod._id}/generate`, {
+        token,
+        body: {},
+      }),
+      { params: Promise.resolve({ courseId: course._id.toString(), moduleId: mod._id.toString() }) }
+    );
+
+    expect(res.status).toBe(202);
+    expect(enqueueJob).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not charge for authored content, videoUrl lessons, or video lessons while charging for empty text lessons", async () => {
+    const { user, token } = await createTestUser();
+    const { course, mod } = await createCourseWithModule(user._id.toString(), "skeleton");
+
+    await Lesson.create([
+      // Authored text lesson (no generationStatus, real content) -> NOT pending
+      { title: "Authored Text", module: mod._id, contentType: "text", content: "Instructor notes", order: 0, isPublished: true },
+      // Authored video URL lesson (no generationStatus, videoUrl set) -> NOT pending
+      { title: "Authored Video URL", module: mod._id, contentType: "text", content: "", videoUrl: "https://example.com/embed", order: 1, isPublished: true },
+      // Video lesson even with skeleton status -> NOT pending
+      { title: "Video Lesson", module: mod._id, contentType: "video", content: "", generationStatus: "skeleton", order: 2, isPublished: true },
+      // Empty text lesson with no generationStatus -> IS pending
+      { title: "Empty Text", module: mod._id, contentType: "text", content: "", order: 3, isPublished: true },
+      // Skeleton text lesson -> IS pending
+      { title: "Skeleton Text", module: mod._id, contentType: "text", content: "", generationStatus: "skeleton", order: 4, isPublished: true },
+    ]);
+
+    const res = await generateModulePOST(
+      buildRequest("POST", `/api/courses/ai/${course._id}/modules/${mod._id}/generate`, {
+        token,
+        body: {},
+      }),
+      { params: Promise.resolve({ courseId: course._id.toString(), moduleId: mod._id.toString() }) }
+    );
+
+    expect(res.status).toBe(202);
+    expect(enforceAIRateLimit).toHaveBeenCalledWith(
+      user._id.toString(),
+      expect.any(String),
+      "credits",
+      2
+    );
+  });
+
+  it("preserves authored lesson content and undefined status when explicit single-lesson generation fails", async () => {
+    const { user, token } = await createTestUser();
+    const { course, mod } = await createCourseWithModule(user._id.toString(), "completed");
+
+    const authored = await Lesson.create({
+      title: "Authored Lesson",
+      module: mod._id,
+      contentType: "text",
+      content: "Handwritten by instructor",
+      order: 0,
+      isPublished: true,
+    });
+
+    mockStreamImpl.mockImplementationOnce(async function* () {
+      throw new Error("Upstream error");
+    });
+
+    const res = await generateLessonPOST(
+      buildRequest("POST", `/api/courses/ai/${course._id}/lessons/${authored._id}/generate`, {
+        token,
+        body: { feedback: "Expand examples" },
+      }),
+      { params: Promise.resolve({ courseId: course._id.toString(), lessonId: authored._id.toString() }) }
+    );
+
+    expect(await res.text()).toContain("event: error");
+
+    const reloaded = await Lesson.findById(authored._id);
+    expect(reloaded?.content).toBe("Handwritten by instructor");
+    expect(reloaded?.generationStatus).toBeUndefined();
+    expect((await Module.findById(mod._id))?.contentStatus).toBe("completed");
+  });
+
+  it("refundAIRateLimit atomically decrements charged usage in MongoDB and clamps at zero", async () => {
+    const actualRateLimit = jest.requireActual("@/lib/ai/rateLimit") as typeof import("@/lib/ai/rateLimit");
+    const { user } = await createTestUser();
+    const dateKey = new Date().toISOString().slice(0, 10);
+
+    await AIUsage.create({
+      user: user._id,
+      category: "credits",
+      dateKey,
+      count: 5,
+    });
+
+    await actualRateLimit.refundAIRateLimit(user._id.toString(), "free", "credits", 3, dateKey);
+    expect((await AIUsage.findOne({ user: user._id, category: "credits", dateKey }))?.count).toBe(2);
+
+    // Refunding more than current count clamps at 0
+    await actualRateLimit.refundAIRateLimit(user._id.toString(), "free", "credits", 10, dateKey);
+    expect((await AIUsage.findOne({ user: user._id, category: "credits", dateKey }))?.count).toBe(0);
   });
 });

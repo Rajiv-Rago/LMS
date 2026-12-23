@@ -4,13 +4,13 @@ import type { EmailProvider, EmailMessage, SendResult } from "../types";
 export class ResendEmailProvider implements EmailProvider {
   async send(message: EmailMessage): Promise<SendResult> {
     try {
-      // Dynamic import — optional SDK, only needed when EMAIL_PROVIDER=resend
-      // @ts-expect-error: resend is an optional peer dependency
-      const { Resend } = await import(/* webpackIgnore: true */ "resend");
+      // Loaded only when EMAIL_PROVIDER=resend
+      const { Resend } = await import("resend");
 
       const resend = new Resend(env.RESEND_API_KEY!);
 
-      await resend.emails.send({
+      // Resend reports a rejected message in the result instead of throwing
+      const { error } = await resend.emails.send({
         from: env.EMAIL_FROM_ADDRESS || "noreply@example.com",
         to: message.to,
         subject: message.subject,
@@ -18,7 +18,9 @@ export class ResendEmailProvider implements EmailProvider {
         text: message.text,
       });
 
-      return { success: true };
+      return error
+        ? { success: false, error: error.message }
+        : { success: true };
     } catch (error) {
       return {
         success: false,

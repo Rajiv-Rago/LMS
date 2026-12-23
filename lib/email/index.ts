@@ -38,7 +38,6 @@ export async function sendEmail(message: EmailMessage): Promise<SendResult> {
     return await p.send(message);
   } catch (error) {
     logger.error("Email send failed unexpectedly", {
-      to: message.to,
       subject: message.subject,
       error: error instanceof Error ? error.message : String(error),
     });

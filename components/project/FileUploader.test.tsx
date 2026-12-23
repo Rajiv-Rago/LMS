@@ -74,4 +74,27 @@ describe("FileUploader", () => {
     expect(xhr.url).toBe("/api/courses/course-1/assignments/assign-1/files");
     expect(xhr.headers["X-Requested-With"]).toBe("XMLHttpRequest");
   });
+
+  it("rejects extensionless files when allowedFileTypes is configured", () => {
+    const onUploadComplete = jest.fn();
+    const { container, getByText } = render(
+      <FileUploader
+        courseId="course-1"
+        assignmentId="assign-1"
+        maxFiles={5}
+        maxFileSize={5 * 1024 * 1024}
+        allowedFileTypes={[".pdf"]}
+        currentFileCount={0}
+        onUploadComplete={onUploadComplete}
+      />
+    );
+
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File(["plain"], "README", { type: "text/plain" });
+
+    fireEvent.change(input, { target: { files: [file] } });
+
+    expect(MockXMLHttpRequest.instances).toHaveLength(0);
+    expect(getByText(/not allowed/i)).toBeInTheDocument();
+  });
 });

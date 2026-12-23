@@ -10,6 +10,7 @@ import {
   stripQuizQuestionAnswers,
 } from "@/lib/utils/quizGrader";
 import { captureException } from "@/lib/logger";
+import { deleteSubmissionFiles } from "@/lib/submissionFiles";
 
 const quizQuestionSchema = z.object({
   id: z.string(),
@@ -279,10 +280,32 @@ export async function DELETE(
       );
     }
 
+    const findSubmissionIds = async () => {
+      const docs = await Submission.find({ assignment: assignmentId }, { _id: 1 })
+        .setOptions({ includeSoftDeleted: true })
+        .lean();
+      return docs.map((s) => s._id.toString());
+    };
+
+    // Files go first, so a storage failure keeps the records for a retry
+    await deleteSubmissionFiles(await findSubmissionIds());
+    const lateIds = await findSubmissionIds();
+
     await withTransaction(async (session) => {
       await Submission.deleteMany({ assignment: assignmentId }, { session });
       await assignment.deleteOne({ session });
     });
+
+    // Catch uploads that landed while the records still existed
+    try {
+      await deleteSubmissionFiles(lateIds);
+    } catch (error) {
+      captureException(error, {
+        operation: "Delete assignment late file cleanup",
+        assignmentId,
+        submissionIds: lateIds,
+      });
+    }
 
     return NextResponse.json({ message: "Assignment deleted successfully" });
   } catch (error) {

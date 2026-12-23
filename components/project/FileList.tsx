@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useConfirm } from "@/lib/hooks/useConfirm";
 
-interface UploadedFile {
+export interface UploadedFile {
   id: string;
   filename: string;
   originalName: string;
@@ -18,6 +18,7 @@ interface FileListProps {
   courseId: string;
   assignmentId: string;
   canDelete?: boolean;
+  emptyMessage?: string;
   onFileDeleted?: () => void;
 }
 
@@ -45,6 +46,7 @@ export default function FileList({
   courseId,
   assignmentId,
   canDelete = true,
+  emptyMessage = "No files uploaded yet",
   onFileDeleted,
 }: FileListProps) {
   const confirm = useConfirm();
@@ -98,7 +100,7 @@ export default function FileList({
             d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z"
           />
         </svg>
-        <p className="text-sm">No files uploaded yet</p>
+        <p className="text-sm">{emptyMessage}</p>
       </div>
     );
   }
@@ -149,6 +151,7 @@ export default function FileList({
                 download={file.originalName}
                 className="p-2 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300"
                 title="Download"
+                aria-label={`Download ${file.originalName}`}
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path
@@ -165,6 +168,7 @@ export default function FileList({
                   disabled={isDeleting}
                   className="p-2 text-zinc-400 hover:text-red-600 disabled:opacity-50"
                   title="Delete"
+                  aria-label={`Delete ${file.originalName}`}
                 >
                   {isDeleting ? (
                     <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">

@@ -44,9 +44,10 @@ export default function FileUploader({
         }
 
         if (allowedFileTypes && allowedFileTypes.length > 0) {
-          const ext = "." + file.name.split(".").pop()?.toLowerCase();
-          if (!allowedFileTypes.includes(ext)) {
-            return `File type "${ext}" is not allowed. Allowed types: ${allowedFileTypes.join(", ")}`;
+          const dotIndex = file.name.lastIndexOf(".");
+          const ext = dotIndex > 0 ? file.name.slice(dotIndex).toLowerCase() : "";
+          if (!ext || !allowedFileTypes.includes(ext)) {
+            return `File type "${ext || "unknown"}" is not allowed. Allowed types: ${allowedFileTypes.join(", ")}`;
           }
         }
       }

@@ -120,15 +120,28 @@ export default function AssignmentDetailPage({
   const handleSubmit = async (asDraft: boolean) => {
     setSubmitting(true);
     try {
+      const payload: {
+        content?: string;
+        url?: string;
+        status: "draft" | "submitted";
+      } = {
+        status: asDraft ? "draft" : "submitted",
+      };
+      // A project's work is its files. The API rejects an empty url, which
+      // text answers omit and URL assignments must still send.
+      if (assignment?.assignmentType !== "project") {
+        payload.content = formData.content;
+        if (formData.url || assignment?.submissionType !== "text") {
+          payload.url = formData.url;
+        }
+      }
+
       const res = await fetch(
         `/api/courses/${id}/assignments/${assignmentId}/submissions`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
-          body: JSON.stringify({
-            ...formData,
-            status: asDraft ? "draft" : "submitted",
-          }),
+          body: JSON.stringify(payload),
         }
       );
 

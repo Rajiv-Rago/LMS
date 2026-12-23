@@ -27,7 +27,7 @@ A full-stack learning management system with AI-powered content generation. Teac
 | Database | MongoDB with Mongoose 8 |
 | Auth | Auth.js credentials/OAuth sessions + bcryptjs |
 | Validation | Zod 4 |
-| AI Providers | OpenAI, Anthropic, Google Gemini, Groq, Cerebras |
+| AI Providers | OpenAI, Anthropic, Google Gemini, Cerebras, OpenRouter |
 | Testing | Jest 30, MongoDB Memory Server |
 | Language | TypeScript 5 (strict mode) |
 
@@ -35,8 +35,16 @@ A full-stack learning management system with AI-powered content generation. Teac
 
 ### Prerequisites
 
-- Node.js 18+
-- MongoDB (local or Atlas) — or use Docker (see below)
+- Node.js 20.9+ (CI uses 22)
+- MongoDB (local or Atlas)
+
+To run MongoDB in Docker (use `docker start kantigo-mongo` after stopping it):
+
+```bash
+docker run -d --name kantigo-mongo -p 127.0.0.1:27017:27017 -v kantigo-data:/data/db mongo:7
+```
+
+Or install [MongoDB Community Server](https://www.mongodb.com/try/download/community) and start its service on port 27017. On Windows, the installer can configure MongoDB as an automatically started service.
 
 ### Setup
 
@@ -70,6 +78,16 @@ Open [http://localhost:3000](http://localhost:3000) in your browser.
 | Teacher | teacher@demo.com | password123 |
 | Student | student@demo.com | password123 |
 
+The seed script writes older account fields. Run `npm run migrate` after it so the teacher and student accounts work. Use it only on a development database.
+
+### Creating an admin
+
+```bash
+npm run create-admin -- admin@example.com
+```
+
+This uses `MONGODB_URI` from the shell or `.env`, creates a verified admin and prints a random password once. It refuses an email that is already registered.
+
 ## Docker
 
 ```bash
@@ -90,12 +108,10 @@ See [`.env.example`](.env.example) for all options. Key variables:
 | `AUTH_SECRET` | Yes | Auth.js session secret (min 32 chars, placeholder values rejected); generate with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`; signs credentials login, `/api/auth/me`, and OAuth link intents |
 | `AUTH_GOOGLE_ID` / `AUTH_GOOGLE_SECRET` | No | Google OAuth credentials |
 | `AUTH_GITHUB_ID` / `AUTH_GITHUB_SECRET` | No | GitHub OAuth credentials |
-| `AUTH_FACEBOOK_ID` / `AUTH_FACEBOOK_SECRET` | No | Facebook OAuth credentials |
 | `AI_PROVIDER` | No | Default AI provider (`openai`, `anthropic`, `cerebras`, `gemini`, `openrouter`) |
 | `AI_MODEL` | No | Default model ID; blank uses the provider default |
 | `OPENAI_API_KEY` | No* | OpenAI API key |
 | `ANTHROPIC_API_KEY` | No* | Anthropic API key |
-| `GROQ_API_KEY` | No* | Groq API key |
 | `CEREBRAS_API_KEY` | No* | Cerebras API key |
 | `GEMINI_API_KEY` | No* | Google Gemini API key |
 | `OPENROUTER_API_KEY` | No* | OpenRouter API key; defaults to `openrouter/free` |
@@ -108,6 +124,8 @@ See [`.env.example`](.env.example) for all options. Key variables:
 | `STORAGE_PROVIDER` | No | `local` (default) or `s3` |
 | `EMAIL_PROVIDER` | No | `console` (default), `resend`, `sendgrid`, or `ses` |
 | `APP_URL` | No | Public URL for email links (default: `http://localhost:3000`) |
+| `COURSE_TRASH_DAYS` | No | Days before a trashed course may be purged (default 30) |
+| `COURSE_TRASH_AUTO_PURGE` | No | `true` enables automatic purging (default `false`) |
 
 \* At least one AI provider key is required for AI features.
 
@@ -134,6 +152,14 @@ When a syllabus is generated, the server searches for up to five sources and rea
 
 Set `BRAVE_SEARCH_API_KEY` in the Vercel project environment for a reliable indexed search backend. The no-key DuckDuckGo HTML fallback may be blocked or change without notice. The code in `packages/web-search` is a separate LM Studio plugin and is not invoked by Kantigo. Neither the search key nor arbitrary page-fetch URLs are exposed to the browser.
 
+## File storage
+
+Project uploads are stored in `data/uploads/` by default; keep that directory on persistent disk and back it up. Set `STORAGE_PROVIDER=s3` with the `S3_*` variables for a private S3-compatible bucket, which serverless production requires. See [files and course trash](docs/rules/submissions-and-files.md).
+
+## Course trash
+
+Deleted courses go to Trash on the Courses page and can be restored. Nothing expires unless `COURSE_TRASH_AUTO_PURGE=true`; then courses older than `COURSE_TRASH_DAYS` are removed with their data, including courses deleted before the setting changed. Back up first.
+
 ## Scripts
 
 ```bash
@@ -146,6 +172,7 @@ npm run test:coverage    # Run tests with coverage
 npm run lint             # Run ESLint
 npm run seed             # Seed demo data
 npm run migrate          # Run database migrations
+npm run create-admin -- <email>   # Create an admin account
 ```
 
 ## Project Structure
@@ -165,6 +192,11 @@ lib/
 scripts/               # Seed, migrations
 __tests__/             # Integration tests
 ```
+
+## Documentation
+
+- [AGENTS.md](AGENTS.md): guide for contributors and coding agents
+- [docs/rules/](docs/rules/README.md): how the app behaves
 
 ## License
 

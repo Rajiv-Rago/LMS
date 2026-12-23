@@ -5,6 +5,10 @@ import { authenticate } from "@/lib/auth";
 import { getCoursePermissions, canReadCourseAssignments } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import {
+  attemptScore,
+  bestScaledScore,
+  finalizeExpiredQuiz,
+  getRemainingTime,
   isAttemptValid,
 } from "@/lib/utils/quizGrader";
 import { captureException } from "@/lib/logger";
@@ -14,7 +18,7 @@ import { captureException } from "@/lib/logger";
 export async function POST() {
   return NextResponse.json(
     {
-      error: "This endpoint has been split. Use /quiz/start or /quiz/submit",
+      error: "This endpoint has been split. Use /quiz/start, /quiz/save, or /quiz/submit",
     },
     { status: 410 }
   );
@@ -71,20 +75,28 @@ export async function GET(
     }
 
     // For students, return quiz info and their attempts
-    const submission = await Submission.findOne({
+    let submission = await Submission.findOne({
       assignment: assignmentId,
       student: user.userId,
     });
 
-    const attempts = submission?.quizAttempts?.map((attempt) => ({
-      attemptNumber: attempt.attemptNumber,
-      score: attempt.score,
-      startedAt: attempt.startedAt,
-      completedAt: attempt.completedAt,
-    })) || [];
+    if (submission) {
+      submission = await finalizeExpiredQuiz(submission, assignment);
+    }
+
+    const bestScore = submission
+      ? bestScaledScore(submission, assignment)
+      : undefined;
+    const attempts =
+      submission?.quizAttempts?.map((attempt) => ({
+        attemptNumber: attempt.attemptNumber,
+        score: attemptScore(attempt, assignment),
+        startedAt: attempt.startedAt,
+        completedAt: attempt.completedAt,
+      })) || [];
 
     // Check if there's an active (incomplete) attempt
-    const lastAttempt = submission?.quizAttempts?.slice(-1)[0];
+    const lastAttempt = submission?.quizAttempts?.at(-1);
     const hasActiveAttempt = !!(lastAttempt && !lastAttempt.completedAt);
 
     let activeAttemptExpired = false;
@@ -106,7 +118,15 @@ export async function GET(
         showCorrectAnswers: assignment.quizSettings?.showCorrectAnswers,
       },
       attempts,
-      bestScore: submission?.bestScore || null,
+      bestScore: bestScore ?? null,
+      // Lets an open quiz page correct its countdown
+      remainingTime:
+        hasActiveAttempt && !activeAttemptExpired
+          ? getRemainingTime(
+              lastAttempt.startedAt,
+              assignment.quizSettings?.timeLimit
+            )
+          : null,
       hasActiveAttempt: hasActiveAttempt && !activeAttemptExpired,
       activeAttemptExpired,
     });

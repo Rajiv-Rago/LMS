@@ -9,6 +9,7 @@ import { buildRequest, parseResponse } from "../../helpers/api";
 import { GET } from "@/app/api/courses/[id]/assignments/[assignmentId]/quiz/route";
 import { POST as START } from "@/app/api/courses/[id]/assignments/[assignmentId]/quiz/start/route";
 import { POST as SUBMIT } from "@/app/api/courses/[id]/assignments/[assignmentId]/quiz/submit/route";
+import Submission from "@/lib/models/Submission";
 
 beforeAll(async () => {
   await connectTestDb();
@@ -356,5 +357,95 @@ describe("GET /api/courses/[id]/assignments/[assignmentId]/quiz", () => {
       }
     );
     expect((await parseResponse(res)).status).toBe(404);
+  });
+
+  it("finalizes an expired timed attempt from saved draft on GET /quiz and returns scaled scores without leaking drafts", async () => {
+    const { user: teacher } = await createTestUser({ role: "user" });
+    const { user: student, token: studentToken } = await createTestUser({ role: "user" });
+    const { course } = await createTestCourse(teacher._id, { isPublished: true });
+    await createTestEnrollment(course._id, student._id);
+    const { assignment } = await createTestQuizAssignment(course._id, {
+      points: 100,
+      quizSettings: { timeLimit: 1, shuffleQuestions: false, showCorrectAnswers: false },
+    });
+
+    // 1 of 3 questions (10/30 raw) -> 33.33 of 100 scaled
+    await Submission.create({
+      assignment: assignment._id,
+      student: student._id,
+      status: "draft",
+      quizAttempts: [
+        {
+          attemptNumber: 1,
+          draftRevision: 1,
+          draft: [{ questionId: "q1", selectedAnswer: 1 }],
+          answers: [],
+          score: 0,
+          startedAt: new Date(Date.now() - 120_000),
+        },
+      ],
+    });
+
+    const res = await GET(
+      buildRequest("GET", `/api/courses/${course._id}/assignments/${assignment._id}/quiz`, {
+        token: studentToken,
+      }),
+      {
+        params: Promise.resolve({
+          id: course._id.toString(),
+          assignmentId: assignment._id.toString(),
+        }),
+      }
+    );
+    const { status, data } = await parseResponse<{
+      attempts: Array<{ attemptNumber: number; score: number; completedAt?: string }>;
+      bestScore: number | null;
+      hasActiveAttempt: boolean;
+    }>(res);
+
+    expect(status).toBe(200);
+    expect(data.hasActiveAttempt).toBe(false);
+    expect(data.bestScore).toBe(33.33);
+    expect(data.attempts).toHaveLength(1);
+    expect(data.attempts[0].score).toBe(33.33);
+    expect(data.attempts[0].completedAt).toBeTruthy();
+    expect(JSON.stringify(data)).not.toContain("draft");
+    expect(JSON.stringify(data)).not.toContain("isCorrect");
+  });
+
+  it("returns bestScore 0 (not null) when completed attempts scored 0", async () => {
+    const { user: teacher } = await createTestUser({ role: "user" });
+    const { user: student, token: studentToken } = await createTestUser({ role: "user" });
+    const { course } = await createTestCourse(teacher._id, { isPublished: true });
+    await createTestEnrollment(course._id, student._id);
+    const { assignment } = await createTestQuizAssignment(course._id, { points: 50 });
+
+    const params = Promise.resolve({
+      id: course._id.toString(),
+      assignmentId: assignment._id.toString(),
+    });
+    await START(
+      buildRequest("POST", `/api/courses/${course._id}/assignments/${assignment._id}/quiz/start`, {
+        token: studentToken,
+      }),
+      { params }
+    );
+    await SUBMIT(
+      buildRequest("POST", `/api/courses/${course._id}/assignments/${assignment._id}/quiz/submit`, {
+        token: studentToken,
+        body: { attemptNumber: 1, answers: { q1: 0, q2: 0, q3: 0 } },
+      }),
+      { params }
+    );
+
+    const statusRes = await GET(
+      buildRequest("GET", `/api/courses/${course._id}/assignments/${assignment._id}/quiz`, {
+        token: studentToken,
+      }),
+      { params }
+    );
+    const { status, data } = await parseResponse<{ bestScore: number | null }>(statusRes);
+    expect(status).toBe(200);
+    expect(data.bestScore).toBe(0);
   });
 });

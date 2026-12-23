@@ -1,13 +1,20 @@
 import {
+  assignmentScore,
+  displayedGrade,
+  expiredAttempt,
+  finalizeExpiredQuiz,
+  finishQuiz,
   gradeQuiz,
   getBestScore,
   isAttemptValid,
   getRemainingTime,
+  quizBestScore,
+  savedAnswers,
   shuffleArray,
   stripQuizQuestionAnswers,
   sanitizeSubmissionForViewer,
 } from "./quizGrader";
-import type { IQuizQuestion, IQuizAttempt } from "@/lib/models";
+import type { IAssignment, IQuizQuestion, IQuizAttempt, ISubmission } from "@/lib/models";
 
 function makeQuestion(overrides: Partial<IQuizQuestion> = {}): IQuizQuestion {
   return {
@@ -370,6 +377,270 @@ describe("quizGrader", () => {
       );
 
       expect(result).toBe(standard);
+    });
+
+    it("strips draft and draftRevision for non-editors even when showCorrectAnswers is true", () => {
+      const submission = {
+        _id: "sub-draft",
+        status: "draft",
+        quizAttempts: [
+          {
+            attemptNumber: 1,
+            draftRevision: 3,
+            draft: [{ questionId: "q1", selectedAnswer: 1 }],
+            score: 0,
+            startedAt,
+            answers: [],
+          },
+        ] as IQuizAttempt[],
+      };
+
+      const openResult = sanitizeSubmissionForViewer(
+        submission,
+        {
+          assignmentType: "quiz",
+          isPublished: true,
+          quizSettings: { shuffleQuestions: false, showCorrectAnswers: true },
+        },
+        false
+      ) as { quizAttempts: Record<string, unknown>[] };
+
+      expect(openResult.quizAttempts[0]).not.toHaveProperty("draft");
+      expect(openResult.quizAttempts[0]).not.toHaveProperty("draftRevision");
+
+      const hiddenResult = sanitizeSubmissionForViewer(
+        submission,
+        {
+          assignmentType: "quiz",
+          isPublished: true,
+          quizSettings: { shuffleQuestions: false, showCorrectAnswers: false },
+        },
+        false
+      ) as { quizAttempts: Record<string, unknown>[] };
+
+      expect(hiddenResult.quizAttempts[0]).not.toHaveProperty("draft");
+      expect(hiddenResult.quizAttempts[0]).not.toHaveProperty("draftRevision");
+      expect(hiddenResult.quizAttempts[0]).not.toHaveProperty("answers");
+    });
+
+    it("applies scaled displayedGrade to legacy unscaled quiz submissions for viewers and editors", () => {
+      const legacy = {
+        _id: "sub-legacy",
+        status: "graded",
+        grade: 1,
+        bestScore: 1,
+        quizAttempts: [
+          {
+            attemptNumber: 1,
+            score: 1,
+            startedAt,
+            completedAt,
+            answers: [
+              { questionId: "q1", selectedAnswer: 1, isCorrect: true, pointsEarned: 1 },
+            ],
+          },
+        ] as IQuizAttempt[],
+      };
+      const quiz = {
+        assignmentType: "quiz" as const,
+        isPublished: true,
+        points: 100,
+        questions: [{ points: 1 }, { points: 2 }],
+        quizSettings: { shuffleQuestions: false, showCorrectAnswers: false },
+      };
+
+      const studentView = sanitizeSubmissionForViewer(legacy, quiz, false) as Record<string, unknown>;
+      expect(studentView.grade).toBe(33.33);
+      expect((studentView.quizAttempts as Record<string, unknown>[])[0]).not.toHaveProperty("answers");
+
+      const editorView = sanitizeSubmissionForViewer(legacy, quiz, true) as Record<string, unknown>;
+      expect(editorView.grade).toBe(33.33);
+      expect((editorView.quizAttempts as IQuizAttempt[])[0].answers).toHaveLength(1);
+    });
+  });
+
+  describe("grade scaling, finishQuiz, and expired finalization", () => {
+    it("scales raw quiz points to assignment points cleanly", () => {
+      expect(assignmentScore(10, 10, 100)).toBe(100);
+      expect(assignmentScore(1, 3, 50)).toBe(16.67);
+      expect(assignmentScore(2, 3, 100)).toBe(66.67);
+      expect(assignmentScore(1, 3, 100)).toBe(33.33);
+      expect(assignmentScore(3, 5, 25)).toBe(15);
+      expect(assignmentScore(0, 5, 100)).toBe(0);
+      expect(assignmentScore(5, 5, 0)).toBe(0);
+      expect(assignmentScore(0, 0, 100)).toBe(0);
+    });
+
+    it("keeps best scaled grade across retries, marks gradeScaled=true, and preserves manual grades", () => {
+      const questions: IQuizQuestion[] = [
+        makeQuestion({ id: "q1", correctAnswer: 1, points: 1 }),
+        makeQuestion({ id: "q2", correctAnswer: 0, points: 2 }),
+      ];
+      const assignment = { questions, points: 60 };
+
+      const firstAttempt: IQuizAttempt = {
+        attemptNumber: 1,
+        startedAt: new Date(),
+        score: 0,
+        answers: [],
+        draftRevision: 2,
+        draft: [{ questionId: "q1", selectedAnswer: 1 }],
+      };
+      const submission: Partial<ISubmission> & {
+        quizAttempts: IQuizAttempt[];
+        status: ISubmission["status"];
+      } = {
+        quizAttempts: [firstAttempt],
+        status: "draft",
+      };
+
+      // First attempt from saved draft: 1/3 -> 20/60
+      finishQuiz(submission, assignment, firstAttempt);
+      expect(firstAttempt.score).toBe(1);
+      expect(firstAttempt.draft).toBeUndefined();
+      expect(firstAttempt.draftRevision).toBeUndefined();
+      expect(submission.bestScore).toBe(1);
+      expect(submission.grade).toBe(20);
+      expect(submission.gradeScaled).toBe(true);
+      expect(submission.status).toBe("graded");
+
+      // Second attempt scores higher: 3/3 -> 60/60
+      const secondAttempt: IQuizAttempt = {
+        attemptNumber: 2,
+        startedAt: new Date(),
+        score: 0,
+        answers: [],
+      };
+      submission.quizAttempts.push(secondAttempt);
+      finishQuiz(submission, assignment, secondAttempt, { q1: 1, q2: 0 });
+      expect(submission.bestScore).toBe(3);
+      expect(submission.grade).toBe(60);
+
+      // Instructor manually overrides grade -> subsequent attempts must NOT overwrite it
+      const manualGradedAt = new Date("2026-02-01T00:00:00Z");
+      submission.grade = 55;
+      submission.gradedBy = "teacher-1" as unknown as ISubmission["gradedBy"];
+      submission.gradedAt = manualGradedAt;
+
+      const thirdAttempt: IQuizAttempt = {
+        attemptNumber: 3,
+        startedAt: new Date(),
+        score: 0,
+        answers: [],
+      };
+      submission.quizAttempts.push(thirdAttempt);
+      finishQuiz(submission, assignment, thirdAttempt, { q1: 0, q2: 1 });
+      expect(submission.grade).toBe(55);
+      expect(submission.gradedAt).toBe(manualGradedAt);
+      expect(submission.bestScore).toBe(3);
+    });
+
+    it("scales legacy raw quiz grades once on read and never rescales gradeScaled=true or manual grades", () => {
+      const quiz = {
+        assignmentType: "quiz" as const,
+        points: 100,
+        questions: [{ points: 10 }],
+      };
+
+      // Legacy raw record (no gradeScaled, no gradedBy, grade === bestScore)
+      const legacy = { grade: 7, bestScore: 7 } as ISubmission;
+      expect(displayedGrade(legacy, quiz)).toBe(70);
+      expect(legacy.grade).toBe(7); // not mutated
+      expect(displayedGrade(legacy, quiz)).toBe(70); // idempotent on repeated reads
+
+      // Legacy record missing bestScore falls back to completed attempts
+      const noBest = {
+        grade: 3,
+        quizAttempts: [{ score: 3, completedAt: new Date() }],
+      } as unknown as ISubmission;
+      expect(
+        displayedGrade(noBest, {
+          assignmentType: "quiz",
+          points: 50,
+          questions: [{ points: 4 }],
+        })
+      ).toBe(37.5);
+      expect(quizBestScore(noBest)).toBe(3);
+
+      // Explicit gradeScaled marker prevents double-scaling even if assignment.points changed
+      // after a quiz where points originally equaled total question points (grade === bestScore)
+      const newScaled = {
+        grade: 7,
+        bestScore: 7,
+        gradeScaled: true,
+      } as ISubmission;
+      expect(displayedGrade(newScaled, quiz)).toBe(7);
+
+      // Instructor override is always preserved
+      const manual = {
+        grade: 7,
+        bestScore: 7,
+        gradedBy: "teacher" as unknown as ISubmission["gradedBy"],
+      } as ISubmission;
+      expect(displayedGrade(manual, quiz)).toBe(7);
+    });
+
+    it("scales a converted quiz's legacy grade and never exceeds the assignment points", () => {
+      const legacy = { grade: 30, bestScore: 30 } as ISubmission;
+      // No assignmentType: the quiz has since been converted to another type
+      expect(displayedGrade(legacy, { points: 100, questions: [{ points: 40 }] })).toBe(75);
+      // Questions removed since grading
+      expect(displayedGrade(legacy, { points: 100, questions: [{ points: 10 }] })).toBe(100);
+    });
+
+    it("detects expired attempts and retries finalizeExpiredQuiz on VersionError", async () => {
+      const assignment = {
+        points: 90,
+        quizSettings: { timeLimit: 1, shuffleQuestions: false, showCorrectAnswers: false },
+        questions: [
+          makeQuestion({ id: "q1", correctAnswer: 1, points: 2 }),
+          makeQuestion({ id: "q2", correctAnswer: 0, points: 1 }),
+        ],
+      } as IAssignment;
+
+      const versionErr = Object.assign(new Error("conflict"), { name: "VersionError" });
+      const firstSave = jest.fn().mockRejectedValueOnce(versionErr);
+      const staleSub = {
+        _id: "sub-1",
+        status: "draft",
+        quizAttempts: [
+          {
+            attemptNumber: 1,
+            startedAt: new Date(Date.now() - 120_000),
+            score: 0,
+            answers: [],
+            draft: [],
+          },
+        ],
+        save: firstSave,
+      } as unknown as ISubmission;
+
+      const freshSave = jest.fn().mockResolvedValue(undefined);
+      const freshSub = {
+        _id: "sub-1",
+        status: "draft",
+        quizAttempts: [
+          {
+            attemptNumber: 1,
+            startedAt: new Date(Date.now() - 120_000),
+            score: 0,
+            answers: [],
+            draft: [{ questionId: "q1", selectedAnswer: 1 }],
+          },
+        ],
+        save: freshSave,
+      } as unknown as ISubmission;
+
+      expect(expiredAttempt(staleSub, assignment)).toBeDefined();
+      expect(savedAnswers(freshSub.quizAttempts![0])).toEqual({ q1: 1 });
+
+      const result = await finalizeExpiredQuiz(staleSub, assignment, async () => freshSub);
+      expect(firstSave).toHaveBeenCalledTimes(1);
+      expect(freshSave).toHaveBeenCalledTimes(1);
+      expect(result).toBe(freshSub);
+      expect(result.grade).toBe(60); // 2/3 of 90
+      expect(result.gradeScaled).toBe(true);
+      expect(result.status).toBe("graded");
     });
   });
 });

@@ -1,0 +1,334 @@
+import { NextRequest } from "next/server";
+import {
+  connectTestDb,
+  clearTestDb,
+  disconnectTestDb,
+} from "@/__tests__/helpers/db";
+import {
+  createTestCourse,
+  createTestEnrollment,
+  createTestModule,
+  createTestUser,
+} from "@/__tests__/helpers/fixtures";
+import { buildRequest, parseResponse } from "@/__tests__/helpers/api";
+import { Course, Lesson, Module } from "@/lib/models";
+import { GET as trashGET, PATCH as trashPATCH } from "./route";
+import { DELETE as courseDELETE } from "@/app/api/courses/[id]/route";
+import { DELETE as syllabusDELETE } from "@/app/api/courses/ai/[courseId]/syllabus/route";
+import { PURGING_SENTINEL } from "@/lib/courseTrash";
+
+const originalEnv = { ...process.env };
+
+beforeAll(async () => {
+  await connectTestDb();
+}, 30000);
+
+afterEach(async () => {
+  process.env = { ...originalEnv };
+  await clearTestDb();
+});
+
+afterAll(async () => {
+  await disconnectTestDb();
+}, 30000);
+
+describe("Course soft delete & user trash routes", () => {
+  describe("DELETE /api/courses/ai/[courseId]/syllabus", () => {
+    it("soft-deletes an AI course with deletedAt while preserving modules and lessons for restore", async () => {
+      const { user: owner, token: ownerToken } = await createTestUser();
+      const { course } = await createTestCourse(owner._id, {
+        title: "AI Python Course",
+        owner: owner._id,
+      });
+      const { module: mod } = await createTestModule(course._id, { title: "Mod 1" });
+      const lesson = await Lesson.create({
+        title: "Lesson 1",
+        module: mod._id,
+        contentType: "text",
+        content: "Keep me",
+        order: 0,
+      });
+
+      delete process.env.COURSE_TRASH_AUTO_PURGE;
+      const res = await syllabusDELETE(
+        buildRequest("DELETE", `/api/courses/ai/${course._id}/syllabus`, {
+          token: ownerToken,
+        }),
+        { params: Promise.resolve({ courseId: course._id.toString() }) }
+      );
+      const { status, data } = await parseResponse<{
+        message: string;
+        deletedAt: string;
+        autoPurgeEnabled: boolean;
+        purgeAt?: string;
+      }>(res);
+
+      expect(status).toBe(200);
+      expect(data.deletedAt).toBeTruthy();
+      expect(data.autoPurgeEnabled).toBe(false);
+      expect(data.purgeAt).toBeUndefined();
+
+      // Hidden from normal queries, but still exists in DB with deletedAt + modules + lessons intact
+      expect(await Course.findById(course._id)).toBeNull();
+      const trashed = await Course.findOne({ _id: course._id }, null, {
+        includeSoftDeleted: true,
+      });
+      expect(trashed).not.toBeNull();
+      expect(trashed!.deletedAt).toBeInstanceOf(Date);
+      expect(await Module.findById(mod._id)).not.toBeNull();
+      expect(await Lesson.findById(lesson._id)).not.toBeNull();
+
+      // Restorable via PATCH /api/courses/trash
+      const restoreRes = await trashPATCH(
+        buildRequest("PATCH", `/api/courses/trash`, {
+          token: ownerToken,
+          searchParams: { id: course._id.toString() },
+        })
+      );
+      expect(restoreRes.status).toBe(200);
+      expect(await Course.findById(course._id)).not.toBeNull();
+      expect(await Lesson.findById(lesson._id)).not.toBeNull();
+    });
+
+    it("enforces auth, CSRF, ObjectId validation, and owner-only access", async () => {
+      const { user: owner } = await createTestUser();
+      const { user: other, token: otherToken } = await createTestUser();
+      const { course } = await createTestCourse(owner._id, { owner: owner._id });
+      await Course.findByIdAndUpdate(course._id, { $push: { sharedWith: other._id } });
+
+      // Missing CSRF header -> 403
+      const noCsrf = await syllabusDELETE(
+        new NextRequest(`http://localhost:3000/api/courses/ai/${course._id}/syllabus`, {
+          method: "DELETE",
+        }),
+        { params: Promise.resolve({ courseId: course._id.toString() }) }
+      );
+      expect(noCsrf.status).toBe(403);
+
+      // Unauthenticated -> 401
+      const unauth = await syllabusDELETE(
+        buildRequest("DELETE", `/api/courses/ai/${course._id}/syllabus`),
+        { params: Promise.resolve({ courseId: course._id.toString() }) }
+      );
+      expect(unauth.status).toBe(401);
+
+      // Invalid ObjectId -> 400
+      const badId = await syllabusDELETE(
+        buildRequest("DELETE", `/api/courses/ai/not-valid/syllabus`, {
+          token: otherToken,
+        }),
+        { params: Promise.resolve({ courseId: "not-valid" }) }
+      );
+      expect(badId.status).toBe(400);
+
+      // Non-owner -> 404 and course untouched
+      const notOwner = await syllabusDELETE(
+        buildRequest("DELETE", `/api/courses/ai/${course._id}/syllabus`, {
+          token: otherToken,
+        }),
+        { params: Promise.resolve({ courseId: course._id.toString() }) }
+      );
+      expect(notOwner.status).toBe(404);
+      expect(await Course.findById(course._id)).not.toBeNull();
+    });
+  });
+
+  describe("DELETE /api/courses/[id] purgeAt metadata", () => {
+    it("omits purgeAt when automatic purging is disabled and includes it when enabled", async () => {
+      const { user, token } = await createTestUser();
+      const { course: c1 } = await createTestCourse(user._id, { title: "C1" });
+      const { course: c2 } = await createTestCourse(user._id, { title: "C2" });
+
+      delete process.env.COURSE_TRASH_AUTO_PURGE;
+      const resOff = await courseDELETE(
+        buildRequest("DELETE", `/api/courses/${c1._id}`, { token }),
+        { params: Promise.resolve({ id: c1._id.toString() }) }
+      );
+      const bodyOff = await parseResponse<{
+        message: string;
+        autoPurgeEnabled: boolean;
+        purgeAt?: string;
+      }>(resOff);
+      expect(bodyOff.status).toBe(200);
+      expect(bodyOff.data.message).toBe("Course deleted successfully");
+      expect(bodyOff.data.autoPurgeEnabled).toBe(false);
+      expect(bodyOff.data.purgeAt).toBeUndefined();
+
+      process.env.COURSE_TRASH_AUTO_PURGE = "true";
+      process.env.COURSE_TRASH_DAYS = "14";
+      const resOn = await courseDELETE(
+        buildRequest("DELETE", `/api/courses/${c2._id}`, { token }),
+        { params: Promise.resolve({ id: c2._id.toString() }) }
+      );
+      const bodyOn = await parseResponse<{
+        autoPurgeEnabled: boolean;
+        purgeAt?: string;
+      }>(resOn);
+      expect(bodyOn.status).toBe(200);
+      expect(bodyOn.data.autoPurgeEnabled).toBe(true);
+      expect(bodyOn.data.purgeAt).toBeTruthy();
+      expect(new Date(bodyOn.data.purgeAt!).getTime()).toBeGreaterThan(Date.now());
+    });
+  });
+
+  describe("GET /api/courses/trash", () => {
+    it("requires authentication", async () => {
+      const res = await trashGET(buildRequest("GET", "/api/courses/trash"));
+      expect(res.status).toBe(401);
+    });
+
+    it("lists only editable deleted courses for users and all deleted courses for admins", async () => {
+      const { user: teacher, token: teacherToken } = await createTestUser();
+      const { user: ownerOnly, token: ownerOnlyToken } = await createTestUser();
+      const { user: student, token: studentToken } = await createTestUser();
+      const { token: adminToken } = await createTestUser({ role: "admin" });
+
+      const { course: instructorCourse } = await createTestCourse(teacher._id, {
+        title: "Instructor Course",
+      });
+      const { course: ownedCourse } = await createTestCourse(teacher._id, {
+        title: "Owner Course",
+        owner: ownerOnly._id,
+      });
+      const { course: activeCourse } = await createTestCourse(teacher._id, {
+        title: "Active Course",
+      });
+      await createTestEnrollment(instructorCourse._id, student._id);
+      await Course.findByIdAndUpdate(instructorCourse._id, {
+        $push: { sharedWith: student._id },
+      });
+
+      const oldDate = new Date("2025-01-01T00:00:00Z");
+      await Course.updateOne({ _id: instructorCourse._id }, { $set: { deletedAt: oldDate } });
+      await Course.updateOne({ _id: ownedCourse._id }, { $set: { deletedAt: new Date() } });
+
+      // Default: auto-purge OFF -> old course is still listed and purgeAt is omitted
+      delete process.env.COURSE_TRASH_AUTO_PURGE;
+      const teacherRes = await parseResponse<{
+        courses: Array<{ _id: string; title: string; purgeAt?: string }>;
+        autoPurgeEnabled: boolean;
+        retentionDays: number;
+      }>(await trashGET(buildRequest("GET", "/api/courses/trash", { token: teacherToken })));
+      expect(teacherRes.status).toBe(200);
+      expect(teacherRes.data.autoPurgeEnabled).toBe(false);
+      expect(teacherRes.data.retentionDays).toBe(30);
+      expect(teacherRes.data.courses.map((c) => c.title).sort()).toEqual([
+        "Instructor Course",
+        "Owner Course",
+      ]);
+      expect(teacherRes.data.courses.every((c) => c.purgeAt === undefined)).toBe(true);
+
+      // Owner-only sees only the course they own
+      const ownerRes = await parseResponse<{ courses: Array<{ title: string }> }>(
+        await trashGET(buildRequest("GET", "/api/courses/trash", { token: ownerOnlyToken }))
+      );
+      expect(ownerRes.data.courses.map((c) => c.title)).toEqual(["Owner Course"]);
+
+      // Enrolled + sharedWith student cannot see trashed courses they cannot edit
+      const studentRes = await parseResponse<{ courses: unknown[] }>(
+        await trashGET(buildRequest("GET", "/api/courses/trash", { token: studentToken }))
+      );
+      expect(studentRes.data.courses).toEqual([]);
+
+      // Admin sees all trashed courses (not activeCourse)
+      const adminRes = await parseResponse<{ courses: Array<{ _id: string }> }>(
+        await trashGET(buildRequest("GET", "/api/courses/trash", { token: adminToken }))
+      );
+      expect(adminRes.data.courses).toHaveLength(2);
+      expect(adminRes.data.courses.map((c) => c._id)).not.toContain(activeCourse._id.toString());
+
+      // Auto-purge ON -> expired course is hidden, fresh course includes purgeAt
+      process.env.COURSE_TRASH_AUTO_PURGE = "true";
+      process.env.COURSE_TRASH_DAYS = "30";
+      const autoRes = await parseResponse<{
+        courses: Array<{ title: string; purgeAt?: string }>;
+        autoPurgeEnabled: boolean;
+      }>(await trashGET(buildRequest("GET", "/api/courses/trash", { token: teacherToken })));
+      expect(autoRes.data.autoPurgeEnabled).toBe(true);
+      expect(autoRes.data.courses.map((c) => c.title)).toEqual(["Owner Course"]);
+      expect(autoRes.data.courses[0].purgeAt).toBeTruthy();
+    });
+  });
+
+  describe("PATCH /api/courses/trash", () => {
+    it("enforces CSRF, auth, validation, permissions, retention and purging sentinel", async () => {
+      const { user: teacher, token: teacherToken } = await createTestUser();
+      const { user: student, token: studentToken } = await createTestUser();
+      const { token: adminToken } = await createTestUser({ role: "admin" });
+
+      const { course } = await createTestCourse(teacher._id, { title: "Deleted Course" });
+      await createTestEnrollment(course._id, student._id);
+      await Course.updateOne({ _id: course._id }, { $set: { deletedAt: new Date("2025-01-01T00:00:00Z") } });
+
+      // Missing CSRF -> 403
+      const noCsrf = await trashPATCH(
+        new NextRequest(`http://localhost:3000/api/courses/trash?id=${course._id}`, {
+          method: "PATCH",
+        })
+      );
+      expect(noCsrf.status).toBe(403);
+
+      // Unauthenticated -> 401
+      const unauth = await trashPATCH(
+        buildRequest("PATCH", "/api/courses/trash", {
+          searchParams: { id: course._id.toString() },
+        })
+      );
+      expect(unauth.status).toBe(401);
+
+      // Missing / invalid ID -> 400
+      const missingId = await trashPATCH(
+        buildRequest("PATCH", "/api/courses/trash", { token: teacherToken })
+      );
+      expect(missingId.status).toBe(400);
+
+      const invalidId = await trashPATCH(
+        buildRequest("PATCH", "/api/courses/trash", {
+          token: teacherToken,
+          searchParams: { id: "bad-id" },
+        })
+      );
+      expect(invalidId.status).toBe(400);
+
+      // Non-editor -> 403
+      const forbidden = await trashPATCH(
+        buildRequest("PATCH", "/api/courses/trash", {
+          token: studentToken,
+          searchParams: { id: course._id.toString() },
+        })
+      );
+      expect(forbidden.status).toBe(403);
+
+      // Auto-purge ON + expired -> 404
+      process.env.COURSE_TRASH_AUTO_PURGE = "true";
+      const expiredRes = await trashPATCH(
+        buildRequest("PATCH", "/api/courses/trash", {
+          token: teacherToken,
+          searchParams: { id: course._id.toString() },
+        })
+      );
+      expect(expiredRes.status).toBe(404);
+
+      // Auto-purge OFF -> old course CAN be restored (also tests JSON body courseId)
+      delete process.env.COURSE_TRASH_AUTO_PURGE;
+      const restoreRes = await trashPATCH(
+        buildRequest("PATCH", "/api/courses/trash", {
+          token: teacherToken,
+          body: { courseId: course._id.toString() },
+        })
+      );
+      expect(restoreRes.status).toBe(200);
+      expect(await Course.findById(course._id)).not.toBeNull();
+
+      // Course currently mid-purge (PURGING_SENTINEL) -> 404 even for admin
+      await Course.updateOne({ _id: course._id }, { $set: { deletedAt: PURGING_SENTINEL } });
+      const purgingRes = await trashPATCH(
+        buildRequest("PATCH", "/api/courses/trash", {
+          token: adminToken,
+          searchParams: { id: course._id.toString() },
+        })
+      );
+      expect(purgingRes.status).toBe(404);
+    });
+  });
+});

@@ -82,6 +82,29 @@ const envSchema = z.object({
   NEXT_PUBLIC_AXIOM_DATASET: z.string().optional(),
   NEXT_PUBLIC_AXIOM_TOKEN: z.string().optional(),
 
+  // Course trash retention & opt-in automatic purging
+  COURSE_TRASH_DAYS: z
+    .string()
+    .default("30")
+    .refine(
+      (value) => {
+        if (!/^\d+$/.test(value)) return false;
+        const days = Number(value);
+        if (!Number.isSafeInteger(days) || days < 1) return false;
+        const ms = days * 86_400_000;
+        return (
+          Number.isFinite(new Date(Date.now() + ms).getTime()) &&
+          Number.isFinite(new Date(Date.now() - ms).getTime())
+        );
+      },
+      { message: "COURSE_TRASH_DAYS must be a positive integer" }
+    )
+    .transform((value) => Number(value)),
+  COURSE_TRASH_AUTO_PURGE: z
+    .string()
+    .default("false")
+    .transform((v) => v === "true"),
+
   // Optional test DB
   MONGODB_URI_TEST: z.string().optional(),
 });

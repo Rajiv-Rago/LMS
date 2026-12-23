@@ -9,6 +9,7 @@ import { captureException } from "@/lib/logger";
 import * as cache from "@/lib/cache";
 import { parsePagination, paginationMeta } from "@/lib/utils/pagination";
 import { NON_EDITOR_LESSON_SELECT } from "./lessonVisibility";
+import { applyEffectiveLessonStatus } from "@/lib/utils/lessonGeneration";
 
 const createModuleSchema = z.object({
   title: z.string().min(1).max(200),
@@ -66,8 +67,14 @@ export async function GET(
       Module.countDocuments(moduleQuery),
     ]);
 
+    const normalizedModules = modules.map((mod) => {
+      const modObj = mod.toJSON();
+      applyEffectiveLessonStatus(modObj.lessons);
+      return modObj;
+    });
+
     return NextResponse.json({
-      modules,
+      modules: normalizedModules,
       pagination: paginationMeta(total, page, limit),
     });
   } catch (error) {

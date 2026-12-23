@@ -27,6 +27,7 @@ export interface RateLimitResult {
   remaining: number;
   cost: number;
   resetAt: string; // ISO timestamp of next UTC midnight
+  dateKey?: string;
 }
 
 /**
@@ -90,7 +91,35 @@ export async function checkAIRateLimit(
     remaining: limit - result.count,
     cost,
     resetAt,
+    dateKey,
   };
+}
+
+/**
+ * Refunds previously charged AI rate limit credits when an operation fails
+ * before work is enqueued (e.g. queue enqueue failure). Clamps at 0.
+ */
+export async function refundAIRateLimit(
+  userId: string,
+  tier: SubscriptionTier,
+  category: AIUsageCategory,
+  cost: number = 1,
+  dateKey?: string
+): Promise<void> {
+  if (cost <= 0) return;
+
+  const limit = DAILY_LIMITS[category][tier];
+  if (!env.AI_RATE_LIMIT_ENABLED || !isFinite(limit)) {
+    return;
+  }
+
+  await dbConnect();
+
+  const targetDateKey = dateKey ?? getDateKey();
+  await AIUsage.updateOne(
+    { user: userId, category, dateKey: targetDateKey },
+    [{ $set: { count: { $max: [0, { $subtract: ["$count", cost] }] } } }]
+  );
 }
 
 /**

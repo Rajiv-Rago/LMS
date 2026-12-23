@@ -5,6 +5,7 @@ import { getHandler, handlersReady } from "./handlers";
 import type { QueueAdapter, EnqueueOptions, JobStatusResult } from "./index";
 import { captureException } from "@/lib/logger";
 import { AIProviderError } from "@/lib/ai/errors";
+import { releaseModuleReservation } from "@/lib/utils/moduleStatusUpdater";
 
 /**
  * SyncShim executes jobs inline (fire-and-forget) when QUEUE_ENABLED=false,
@@ -62,6 +63,7 @@ export class SyncShim implements QueueAdapter {
     handler({
       ...options.data,
       userId: options.userId,
+      jobId: id,
     }).then(
       async (result) => {
         if (useDb) {
@@ -94,6 +96,21 @@ export class SyncShim implements QueueAdapter {
             isTransient: error.isTransient,
           } : {}),
         });
+        if (
+          options.type === "ai.generate-module-content" &&
+          typeof options.data.moduleId === "string" &&
+          typeof options.data.reservationId === "string"
+        ) {
+          await releaseModuleReservation(
+            options.data.moduleId,
+            options.data.reservationId
+          ).catch((releaseErr) =>
+            captureException(releaseErr, {
+              operation: "Release module reservation on inline job failure",
+              jobId: id,
+            })
+          );
+        }
         if (useDb) {
           await dbConnect();
           await Job.findByIdAndUpdate(id, {

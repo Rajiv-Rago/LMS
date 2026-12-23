@@ -101,11 +101,11 @@ async function createOwnedCourse(ownerId: string, title: string) {
     title: `${title} Lesson 1`,
     module: module._id,
     contentType: "text",
-    content: "Original lesson content",
+    content: "",
     lessonOutline: "Outline 1",
     order: 0,
     isPublished: true,
-    generationStatus: "completed",
+    generationStatus: "skeleton",
   });
   module.lessons = [lesson._id];
   await module.save();

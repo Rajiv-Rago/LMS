@@ -222,4 +222,178 @@ describe("SyllabusGeneratorService", () => {
       })
     ).rejects.toThrow();
   });
+
+  it.each([
+    [
+      "empty modules array",
+      JSON.stringify({ courseTitle: "AI", courseDescription: "Intro", modules: [] }),
+    ],
+    [
+      "module with empty lessons array",
+      JSON.stringify({
+        courseTitle: "AI",
+        courseDescription: "Intro",
+        modules: [{ title: "Mod 1", description: "Desc", lessons: [] }],
+      }),
+    ],
+    [
+      "whitespace-only courseTitle",
+      JSON.stringify({
+        courseTitle: "   ",
+        courseDescription: "Intro",
+        modules: [{ title: "Mod 1", lessons: [{ title: "L1", outline: "O1" }] }],
+      }),
+    ],
+    [
+      "courseTitle over 200 chars",
+      JSON.stringify({
+        courseTitle: "x".repeat(201),
+        courseDescription: "Intro",
+        modules: [{ title: "Mod 1", lessons: [{ title: "L1", outline: "O1" }] }],
+      }),
+    ],
+    [
+      "courseDescription over 5000 chars",
+      JSON.stringify({
+        courseTitle: "AI",
+        courseDescription: "x".repeat(5001),
+        modules: [{ title: "Mod 1", lessons: [{ title: "L1", outline: "O1" }] }],
+      }),
+    ],
+    [
+      "module title over 200 chars",
+      JSON.stringify({
+        courseTitle: "AI",
+        courseDescription: "Intro",
+        modules: [{ title: "x".repeat(201), lessons: [{ title: "L1", outline: "O1" }] }],
+      }),
+    ],
+    [
+      "lesson title over 200 chars",
+      JSON.stringify({
+        courseTitle: "AI",
+        courseDescription: "Intro",
+        modules: [{ title: "Mod 1", lessons: [{ title: "x".repeat(201), outline: "O1" }] }],
+      }),
+    ],
+    [
+      "lesson outline over 2000 chars",
+      JSON.stringify({
+        courseTitle: "AI",
+        courseDescription: "Intro",
+        modules: [{ title: "Mod 1", lessons: [{ title: "L1", outline: "x".repeat(2001) }] }],
+      }),
+    ],
+    [
+      "videoSearchQuery over 2000 chars",
+      JSON.stringify({
+        courseTitle: "AI",
+        courseDescription: "Intro",
+        modules: [
+          {
+            title: "Mod 1",
+            lessons: [
+              {
+                title: "L1",
+                outline: "O1",
+                contentType: "video",
+                videoSearchQuery: "x".repeat(2001),
+              },
+            ],
+          },
+        ],
+      }),
+    ],
+    [
+      "invalid contentType",
+      JSON.stringify({
+        courseTitle: "AI",
+        courseDescription: "Intro",
+        modules: [
+          {
+            title: "Mod 1",
+            lessons: [{ title: "L1", outline: "O1", contentType: "podcast" }],
+          },
+        ],
+      }),
+    ],
+    [
+      "negative order",
+      JSON.stringify({
+        courseTitle: "AI",
+        courseDescription: "Intro",
+        modules: [{ title: "Mod 1", order: -1, lessons: [{ title: "L1", outline: "O1" }] }],
+      }),
+    ],
+  ])("strictly rejects malformed syllabus: %s", async (_label, content) => {
+    mockGenerateText.mockResolvedValueOnce({ content, finishReason: "stop" });
+
+    await expect(
+      service.generateSyllabus({
+        topic: "Test",
+        targetLevel: "beginner",
+        estimatedDuration: "1 week",
+      })
+    ).rejects.toThrow("Invalid syllabus structure");
+  });
+
+  it("accepts valid hybrid video fields, defaults missing descriptions/orders, and trims values", async () => {
+    mockGenerateText.mockResolvedValueOnce({
+      content: JSON.stringify({
+        courseTitle: "  Hybrid Course  ",
+        courseDescription: "  Learn with text and video.  ",
+        modules: [
+          {
+            title: "  Module 1  ",
+            lessons: [
+              {
+                title: "  Theory Lesson  ",
+                outline: "  Core concepts  ",
+                contentType: "text",
+                videoSearchQuery: "",
+              },
+              {
+                title: "  Walkthrough  ",
+                outline: "  Hands-on demo  ",
+                contentType: "video",
+                videoSearchQuery: "  typescript generics tutorial  ",
+              },
+            ],
+          },
+        ],
+      }),
+      finishReason: "stop",
+    });
+
+    const result = await service.generateSyllabus({
+      topic: "TypeScript",
+      targetLevel: "beginner",
+      estimatedDuration: "2 weeks",
+      includeVideos: true,
+    });
+
+    expect(result.syllabus.courseTitle).toBe("Hybrid Course");
+    expect(result.syllabus.courseDescription).toBe("Learn with text and video.");
+    expect(result.syllabus.modules[0]).toEqual({
+      title: "Module 1",
+      description: "",
+      order: 0,
+      lessons: [
+        {
+          title: "Theory Lesson",
+          outline: "Core concepts",
+          order: 0,
+          contentType: "text",
+          videoSearchQuery: "",
+        },
+        {
+          title: "Walkthrough",
+          outline: "Hands-on demo",
+          order: 1,
+          contentType: "video",
+          videoSearchQuery: "typescript generics tutorial",
+        },
+      ],
+    });
+  });
 });

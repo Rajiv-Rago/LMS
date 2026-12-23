@@ -1,7 +1,7 @@
 import mongoose from "mongoose";
 import { connectTestDb, clearTestDb, disconnectTestDb } from "../../helpers/db";
 import { createTestUser } from "../../helpers/fixtures";
-import { Course, Module, Lesson } from "@/lib/models";
+import { Course, Module, Lesson, Assignment } from "@/lib/models";
 import type { JobHandler } from "@/lib/queue/handlers";
 
 // --- Mocks ---
@@ -38,6 +38,7 @@ import { logAIGeneration } from "@/lib/utils/aiGenerationLogger";
 import {
   recalculateModuleStatus,
   markModuleCompletedIfReady,
+  finishModuleReservation,
 } from "@/lib/utils/moduleStatusUpdater";
 import { sendNotification } from "@/lib/notifications";
 import { searchYouTubeVideos, filterAndDedup } from "@youtube-core/youtubeSearch";
@@ -380,6 +381,155 @@ describe("ai.generate-syllabus handler", () => {
       })
     );
   });
+
+  it("does not create partial courses when syllabus generation throws validation error", async () => {
+    mockGenerateSyllabus.mockRejectedValueOnce(
+      new Error("Invalid syllabus structure: Syllabus must contain at least one module")
+    );
+
+    await expect(
+      syllabusHandler({
+        topic: "TypeScript",
+        targetLevel: "beginner",
+        estimatedDuration: "4 weeks",
+        userId: testUserId,
+      })
+    ).rejects.toThrow("Invalid syllabus structure");
+
+    expect(await Course.countDocuments({})).toBe(0);
+    expect(await Module.countDocuments({})).toBe(0);
+    expect(await Lesson.countDocuments({})).toBe(0);
+  });
+
+  it("cleans up only partial records on persistence failure and retry produces exactly one course", async () => {
+    // Pre-existing unrelated course must never be touched by failure cleanup
+    const existingCourse = await Course.create({
+      title: "Unrelated Existing Course",
+      description: "Must remain intact",
+      instructor: testUserId,
+      owner: testUserId,
+      syllabusStatus: "completed",
+      isPublished: true,
+    });
+
+    const jobId = new mongoose.Types.ObjectId().toString();
+    const createSpy = jest
+      .spyOn(Assignment, "create")
+      .mockRejectedValueOnce(new Error("DB write failed"));
+
+    try {
+      await expect(
+        syllabusHandler({
+          topic: "TypeScript",
+          targetLevel: "beginner",
+          estimatedDuration: "4 weeks",
+          userId: testUserId,
+          jobId,
+        })
+      ).rejects.toThrow("DB write failed");
+
+      // Partial attempt's course, modules, lessons, and assignments must be removed
+      expect(await Course.countDocuments({})).toBe(1);
+      expect(await Course.findById(existingCourse._id)).not.toBeNull();
+      expect(await Module.countDocuments({})).toBe(0);
+      expect(await Lesson.countDocuments({})).toBe(0);
+      expect(await Assignment.countDocuments({})).toBe(0);
+    } finally {
+      createSpy.mockRestore();
+    }
+
+    // Retry with the same jobId succeeds and produces exactly one new course
+    const retryResult = await syllabusHandler({
+      topic: "TypeScript",
+      targetLevel: "beginner",
+      estimatedDuration: "4 weeks",
+      userId: testUserId,
+      jobId,
+    });
+
+    const createdCourses = await Course.find({
+      owner: testUserId,
+      _id: { $ne: existingCourse._id },
+    });
+    expect(createdCourses).toHaveLength(1);
+    expect(createdCourses[0]._id.toString()).toBe(retryResult.courseId);
+    expect(createdCourses[0].syllabusStatus).toBe("completed");
+    expect(await Module.countDocuments({ course: createdCourses[0]._id })).toBe(2);
+  });
+
+  it("ignores records left by a hard crash and returns the committed course on later retries", async () => {
+    const jobId = new mongoose.Types.ObjectId().toString();
+    // A crash before the commit point leaves children of a course that never existed.
+    await Module.create({
+      title: "Orphan Module",
+      course: new mongoose.Types.ObjectId(),
+      order: 0,
+    });
+    const input = {
+      topic: "TypeScript",
+      targetLevel: "beginner",
+      estimatedDuration: "4 weeks",
+      userId: testUserId,
+      jobId,
+    };
+
+    const first = await syllabusHandler(input);
+    mockGenerateSyllabus.mockClear();
+    const second = await syllabusHandler(input);
+
+    expect(second.courseId).toBe(first.courseId);
+    expect(mockGenerateSyllabus).not.toHaveBeenCalled();
+    expect(await Course.countDocuments({ owner: testUserId })).toBe(1);
+    expect(await Module.countDocuments({ course: first.courseId as string })).toBe(2);
+  });
+
+  it("bounds derived Module Test assignment titles to 200 characters for long module titles", async () => {
+    const longTitle = "A".repeat(200);
+    mockGenerateSyllabus.mockResolvedValueOnce({
+      syllabus: {
+        courseTitle: "Long Title Course",
+        courseDescription: "Tests derived assignment title bounds",
+        modules: [
+          {
+            title: longTitle,
+            description: "Desc",
+            order: 0,
+            lessons: [{ title: "L1", outline: "O1", order: 0 }],
+          },
+        ],
+      },
+      usage: { promptTokens: 10, completionTokens: 20, totalTokens: 30 },
+    });
+
+    const result = await syllabusHandler({
+      topic: "Long Titles",
+      targetLevel: "beginner",
+      estimatedDuration: "1 week",
+      userId: testUserId,
+    });
+
+    const assignments = await Assignment.find({ course: result.courseId });
+    expect(assignments).toHaveLength(1);
+    expect(assignments[0].title.length).toBeLessThanOrEqual(200);
+    expect(assignments[0].title.endsWith(" — Module Test")).toBe(true);
+  });
+
+  it("recalculates module status after YouTube video lessons are filled", async () => {
+    mockGenerateSyllabus.mockResolvedValueOnce({
+      syllabus: makeSyllabus(true),
+      usage: { promptTokens: 100, completionTokens: 200, totalTokens: 300 },
+    });
+
+    await syllabusHandler({
+      topic: "TypeScript",
+      targetLevel: "beginner",
+      estimatedDuration: "4 weeks",
+      includeVideos: true,
+      userId: testUserId,
+    });
+
+    expect(mockRecalculateModuleStatus).toHaveBeenCalledTimes(2);
+  });
 });
 
 // ──────── ai.generate-module-content ────────
@@ -510,18 +660,8 @@ describe("ai.generate-module-content handler", () => {
     ).rejects.toThrow("AI service is temporarily unavailable");
   });
 
-  it("calls recalculateModuleStatus in finally block", async () => {
-    await moduleContentHandler({
-      courseId,
-      moduleId,
-      userId: testUserId,
-    });
-
-    expect(mockRecalculateModuleStatus).toHaveBeenCalledWith(moduleId);
-  });
-
-  it("calls recalculateModuleStatus even on failure", async () => {
-    mockGenerateLessonContent.mockRejectedValue(new Error("All fail"));
+  it.each(["succeed", "fail"])("ends its reservation when all lessons %s", async (outcome) => {
+    if (outcome === "fail") mockGenerateLessonContent.mockRejectedValue(new Error("All fail"));
 
     await moduleContentHandler({
       courseId,
@@ -529,7 +669,7 @@ describe("ai.generate-module-content handler", () => {
       userId: testUserId,
     });
 
-    expect(mockRecalculateModuleStatus).toHaveBeenCalledWith(moduleId);
+    expect(finishModuleReservation).toHaveBeenCalledWith(moduleId, expect.any(String));
   });
 
   it("sends notification on completion", async () => {
@@ -543,6 +683,235 @@ describe("ai.generate-module-content handler", () => {
       expect.objectContaining({
         userId: testUserId,
         type: "ai.generation.completed",
+      })
+    );
+  });
+
+  it("skips completed lessons on retry and feeds their keyTakeaways into context for later lessons", async () => {
+    const lessons = await Lesson.find({ module: moduleId }).sort({ order: 1 });
+    await Lesson.findByIdAndUpdate(lessons[0]._id, {
+      content: "Original completed lesson 1",
+      keyTakeaways: ["Completed takeaway A", "Completed takeaway B"],
+      generationStatus: "completed",
+      generationConfig: { provider: "anthropic", model: "claude-keep" },
+    });
+    await Lesson.findByIdAndUpdate(lessons[1]._id, {
+      generationStatus: "failed",
+    });
+    // lessons[2] remains "skeleton"
+
+    mockGenerateLessonContent
+      .mockResolvedValueOnce({
+        content: { content: "Recovered lesson 2", keyTakeaways: ["Lesson 2 takeaway"] },
+        usage: { promptTokens: 50, completionTokens: 50, totalTokens: 100 },
+      })
+      .mockResolvedValueOnce({
+        content: { content: "Generated lesson 3", keyTakeaways: ["Lesson 3 takeaway"] },
+        usage: { promptTokens: 50, completionTokens: 50, totalTokens: 100 },
+      });
+
+    const result = await moduleContentHandler({
+      courseId,
+      moduleId,
+      userId: testUserId,
+    });
+
+    expect(mockGenerateLessonContent).toHaveBeenCalledTimes(2);
+    expect(mockGenerateLessonContent.mock.calls[0][0]).toMatchObject({
+      lessonTitle: "Lesson 2",
+      previousLessonsSummary: expect.stringContaining("Completed takeaway A; Completed takeaway B"),
+    });
+    expect(mockGenerateLessonContent.mock.calls[1][0]).toMatchObject({
+      lessonTitle: "Lesson 3",
+      previousLessonsSummary: expect.stringContaining("Completed takeaway A; Completed takeaway B"),
+    });
+    expect(mockGenerateLessonContent.mock.calls[1][0].previousLessonsSummary).toContain(
+      "Lesson 2 takeaway"
+    );
+
+    const updated = await Lesson.find({ module: moduleId }).sort({ order: 1 });
+    expect(updated[0].content).toBe("Original completed lesson 1");
+    expect(updated[0].generationConfig).toEqual({ provider: "anthropic", model: "claude-keep" });
+    expect(updated[1].content).toBe("Recovered lesson 2");
+    expect(updated[1].generationStatus).toBe("completed");
+    expect(updated[2].content).toBe("Generated lesson 3");
+    expect(updated[2].generationStatus).toBe("completed");
+    expect(result.failedLessons).toBe(0);
+    expect(result.skippedLessons).toBe(1);
+  });
+
+  it("skips actively generating lessons without clobbering them while retrying expired leases", async () => {
+    const lessons = await Lesson.find({ module: moduleId }).sort({ order: 1 });
+    // Lesson 1: actively generating (fresh updatedAt)
+    await Lesson.findByIdAndUpdate(lessons[0]._id, {
+      generationStatus: "generating",
+    });
+    // Lesson 2: expired generating lease
+    await Lesson.updateOne(
+      { _id: lessons[1]._id },
+      {
+        $set: {
+          generationStatus: "generating",
+          updatedAt: new Date(Date.now() - 240_000),
+        },
+      },
+      { timestamps: false }
+    );
+    // Lesson 3: completed
+    await Lesson.findByIdAndUpdate(lessons[2]._id, {
+      content: "Done 3",
+      keyTakeaways: ["KT3"],
+      generationStatus: "completed",
+    });
+
+    const result = await moduleContentHandler({
+      courseId,
+      moduleId,
+      userId: testUserId,
+    });
+
+    expect(mockGenerateLessonContent).toHaveBeenCalledTimes(1);
+    expect(mockGenerateLessonContent.mock.calls[0][0].lessonTitle).toBe("Lesson 2");
+    expect(result.skippedLessons).toBe(2);
+
+    const updated = await Lesson.find({ module: moduleId }).sort({ order: 1 });
+    expect(updated[0].generationStatus).toBe("generating");
+    expect(updated[1].generationStatus).toBe("completed");
+    expect(updated[2].generationStatus).toBe("completed");
+  });
+
+  it("does not overwrite module generationConfig when all lessons are already completed", async () => {
+    await Lesson.updateMany(
+      { module: moduleId },
+      { $set: { content: "Already done", generationStatus: "completed" } }
+    );
+    await Module.findByIdAndUpdate(moduleId, {
+      contentStatus: "completed",
+      generationConfig: { provider: "anthropic", model: "claude-keep" },
+    });
+
+    const result = await moduleContentHandler({
+      courseId,
+      moduleId,
+      userId: testUserId,
+    });
+
+    expect(mockGenerateLessonContent).not.toHaveBeenCalled();
+    expect(result.skippedLessons).toBe(3);
+    expect(mockRecalculateModuleStatus).toHaveBeenCalledWith(moduleId);
+    const mod = await Module.findById(moduleId);
+    expect(mod?.generationConfig).toEqual({ provider: "anthropic", model: "claude-keep" });
+  });
+
+  it("runs only under its own reservation id", async () => {
+    await Module.updateOne(
+      { _id: moduleId },
+      {
+        $set: {
+          contentStatus: "generating",
+          generationReservationId: "mine",
+          generationReservationExpiresAt: new Date(Date.now() + 60_000),
+        },
+      }
+    );
+
+    const other = await moduleContentHandler({ courseId, moduleId, userId: testUserId });
+    expect(other.reservationLost).toBe(true);
+    expect(mockGenerateLessonContent).not.toHaveBeenCalled();
+
+    const own = await moduleContentHandler({
+      courseId,
+      moduleId,
+      userId: testUserId,
+      reservationId: "mine",
+    });
+    expect(own.failedLessons).toBe(0);
+    expect(mockGenerateLessonContent).toHaveBeenCalledTimes(3);
+  });
+
+  it("leaves authored lessons and video lessons untouched while generating skeleton and empty text lessons", async () => {
+    const lessons = await Lesson.find({ module: moduleId }).sort({ order: 1 });
+    // Lesson 1: authored text lesson (no generationStatus, real content)
+    await Lesson.updateOne(
+      { _id: lessons[0]._id },
+      {
+        $set: { content: "Instructor authored body" },
+        $unset: { generationStatus: 1 },
+      }
+    );
+    // Lesson 2: video lesson
+    await Lesson.updateOne(
+      { _id: lessons[1]._id },
+      {
+        $set: { contentType: "video", content: "", generationStatus: "skeleton" },
+      }
+    );
+    // Lesson 3: empty text lesson without generationStatus -> eligible!
+    await Lesson.updateOne(
+      { _id: lessons[2]._id },
+      {
+        $set: { contentType: "text", content: "" },
+        $unset: { generationStatus: 1 },
+      }
+    );
+
+    const result = await moduleContentHandler({
+      courseId,
+      moduleId,
+      userId: testUserId,
+    });
+
+    expect(mockGenerateLessonContent).toHaveBeenCalledTimes(1);
+    expect(mockGenerateLessonContent.mock.calls[0][0].lessonTitle).toBe("Lesson 3");
+    expect(result.skippedLessons).toBe(2);
+
+    const updated = await Lesson.find({ module: moduleId }).sort({ order: 1 });
+    expect(updated[0].content).toBe("Instructor authored body");
+    expect(updated[0].generationStatus).toBeUndefined();
+    expect(updated[1].contentType).toBe("video");
+    expect(updated[1].generationStatus).toBe("skeleton");
+    expect(updated[2].generationStatus).toBe("completed");
+  });
+
+  it("skips lessons whose resource refresh is in progress", async () => {
+    const lessons = await Lesson.find({ module: moduleId }).sort({ order: 1 });
+    await Lesson.findByIdAndUpdate(lessons[0]._id, {
+      resourceRefreshStartedAt: new Date(),
+    });
+
+    const result = await moduleContentHandler({
+      courseId,
+      moduleId,
+      userId: testUserId,
+    });
+
+    expect(mockGenerateLessonContent).toHaveBeenCalledTimes(2);
+    expect(result.skippedLessons).toBe(1);
+    const first = await Lesson.findById(lessons[0]._id);
+    expect(first?.generationStatus).toBe("skeleton");
+  });
+
+  it("sends a partial-failure notification with failed lesson count when some lessons fail", async () => {
+    mockGenerateLessonContent
+      .mockResolvedValueOnce({
+        content: { content: "Content 1", keyTakeaways: ["KT1"] },
+        usage: { promptTokens: 10, completionTokens: 20, totalTokens: 30 },
+      })
+      .mockRejectedValueOnce(new Error("Failure 1"))
+      .mockRejectedValueOnce(new Error("Failure 2"));
+
+    await moduleContentHandler({
+      courseId,
+      moduleId,
+      userId: testUserId,
+    });
+
+    expect(mockSendNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: testUserId,
+        type: "ai.generation.partial_failure",
+        title: expect.stringMatching(/failures/i),
+        message: expect.stringContaining("2 failed lessons"),
       })
     );
   });
@@ -751,5 +1120,104 @@ describe("ai.generate-lesson-content handler", () => {
     });
 
     expect(mockMarkModuleCompletedIfReady).toHaveBeenCalledWith(moduleId);
+  });
+
+  it("preserves completed lesson content, status, generationConfig and undo snapshot when regeneration fails", async () => {
+    await Lesson.findByIdAndUpdate(thirdLessonId, {
+      content: "Original saved content",
+      keyTakeaways: ["Saved point"],
+      previousContent: "Earlier undo version",
+      generationStatus: "completed",
+      generationConfig: { provider: "anthropic", model: "claude-original" },
+    });
+
+    mockGenerateLessonContent.mockRejectedValueOnce(new Error("Provider timeout"));
+
+    await expect(
+      lessonContentHandler({
+        courseId,
+        lessonId: thirdLessonId,
+        feedback: "Expand section 2",
+        userId: testUserId,
+      })
+    ).rejects.toThrow("Provider timeout");
+
+    const lesson = await Lesson.findById(thirdLessonId);
+    expect(lesson!.generationStatus).toBe("completed");
+    expect(lesson!.content).toBe("Original saved content");
+    expect(lesson!.keyTakeaways).toEqual(["Saved point"]);
+    expect(lesson!.generationConfig).toEqual({
+      provider: "anthropic",
+      model: "claude-original",
+    });
+    expect(lesson!.previousContent).toBe("Earlier undo version");
+    expect(mockRecalculateModuleStatus).not.toHaveBeenCalled();
+  });
+
+  it("recalculates module status when a never-completed lesson fails", async () => {
+    mockGenerateLessonContent.mockRejectedValueOnce(new Error("AI outage"));
+
+    await expect(
+      lessonContentHandler({
+        courseId,
+        lessonId: thirdLessonId,
+        userId: testUserId,
+      })
+    ).rejects.toThrow("AI outage");
+
+    expect((await Lesson.findById(thirdLessonId))!.generationStatus).toBe("failed");
+    expect(mockRecalculateModuleStatus).toHaveBeenCalledWith(moduleId);
+  });
+
+  it("recalculates module status when a lesson succeeds while other lessons remain incomplete", async () => {
+    mockMarkModuleCompletedIfReady.mockResolvedValueOnce(false);
+
+    await lessonContentHandler({
+      courseId,
+      lessonId: thirdLessonId,
+      userId: testUserId,
+    });
+
+    expect(mockMarkModuleCompletedIfReady).toHaveBeenCalledWith(moduleId);
+    expect(mockRecalculateModuleStatus).toHaveBeenCalledWith(moduleId);
+  });
+
+  it("refuses to claim a lesson whose resource refresh is in progress", async () => {
+    await Lesson.findByIdAndUpdate(thirdLessonId, {
+      resourceRefreshStartedAt: new Date(),
+    });
+
+    await expect(
+      lessonContentHandler({
+        courseId,
+        lessonId: thirdLessonId,
+        userId: testUserId,
+      })
+    ).rejects.toThrow("Lesson is already being generated");
+    expect(mockGenerateLessonContent).not.toHaveBeenCalled();
+  });
+
+  it("preserves authored lesson content and undefined status when queued regeneration fails", async () => {
+    await Lesson.updateOne(
+      { _id: thirdLessonId },
+      {
+        $set: { content: "Authored lesson text" },
+        $unset: { generationStatus: 1 },
+      }
+    );
+    mockGenerateLessonContent.mockRejectedValueOnce(new Error("Provider error"));
+
+    await expect(
+      lessonContentHandler({
+        courseId,
+        lessonId: thirdLessonId,
+        userId: testUserId,
+      })
+    ).rejects.toThrow("Provider error");
+
+    const reloaded = await Lesson.findById(thirdLessonId);
+    expect(reloaded?.content).toBe("Authored lesson text");
+    expect(reloaded?.generationStatus).toBeUndefined();
+    expect(mockRecalculateModuleStatus).not.toHaveBeenCalled();
   });
 });

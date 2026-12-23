@@ -8,7 +8,11 @@ import { validateObjectId } from "@/lib/utils/validateObjectId";
 import { captureException } from "@/lib/logger";
 import * as cache from "@/lib/cache";
 import { httpUrl } from "@/lib/validation/commonSchemas";
-import { isLessonGenerationActive } from "@/lib/utils/lessonGeneration";
+import {
+  hasSavedLessonContent,
+  isLessonGenerationActive,
+  resolveEffectiveLessonStatus,
+} from "@/lib/utils/lessonGeneration";
 import { stripEditorOnlyLessonFields } from "../../../lessonVisibility";
 
 const youtubeMetadataSchema = z
@@ -92,10 +96,7 @@ export async function GET(
 
     const lessonPayload: Record<string, unknown> = {
       ...lesson.toObject(),
-      generationStatus:
-        lesson.generationStatus === "generating" && !isLessonGenerationActive(lesson)
-          ? "failed"
-          : lesson.generationStatus,
+      generationStatus: resolveEffectiveLessonStatus(lesson),
     };
 
     return NextResponse.json({
@@ -180,7 +181,9 @@ export async function PATCH(
     }
 
     const { title, contentType, content, videoUrl, fileUrl, duration, order, isPublished, aiContext, youtubeMetadata } = validation.data;
-    if (lesson.generationStatus === "generating") lesson.generationStatus = "failed";
+    if (lesson.generationStatus === "generating") {
+      lesson.generationStatus = hasSavedLessonContent(lesson) ? "completed" : "failed";
+    }
     if (title !== undefined) lesson.title = title;
     if (contentType !== undefined && contentType !== lesson.contentType) {
       lesson.sources = [];
@@ -212,6 +215,14 @@ export async function PATCH(
       }
     }
 
+    // Saving non-blank content on a skeleton or failed lesson marks it completed
+    if (
+      content !== undefined &&
+      content.trim().length > 0 &&
+      (lesson.generationStatus === "skeleton" || lesson.generationStatus === "failed")
+    ) {
+      lesson.generationStatus = "completed";
+    }
     // Handle type conversion: video->text resets generation status
     if (contentType === "text" && !content) {
       lesson.generationStatus = "skeleton";

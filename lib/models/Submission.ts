@@ -153,11 +153,10 @@ const submissionSchema = new mongoose.Schema<ISubmission, SubmissionModel>(
 );
 
 // Soft-delete: exclude deleted documents from all find queries by default
-submissionSchema.pre(/^find/, function (this: mongoose.Query<unknown, ISubmission>, next) {
+submissionSchema.pre(/^find/, function (this: mongoose.Query<unknown, ISubmission>) {
   if (!this.getOptions().includeSoftDeleted) {
     this.where({ deletedAt: null });
   }
-  next();
 });
 
 submissionSchema.index({ deletedAt: 1 });

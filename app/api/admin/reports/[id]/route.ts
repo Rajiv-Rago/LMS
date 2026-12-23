@@ -31,7 +31,7 @@ export const PATCH = requireRole("admin")(async (request, { params }, user) => {
     const report = await Report.findByIdAndUpdate(
       id,
       { status: validation.data.status },
-      { new: true }
+      { returnDocument: "after" }
     );
     if (!report) {
       return NextResponse.json({ error: "Report not found" }, { status: 404 });

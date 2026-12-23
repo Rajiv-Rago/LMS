@@ -161,11 +161,10 @@ const assignmentSchema = new mongoose.Schema<IAssignment, AssignmentModel>(
 );
 
 // Soft-delete: exclude deleted documents from all find queries by default
-assignmentSchema.pre(/^find/, function (this: mongoose.Query<unknown, IAssignment>, next) {
+assignmentSchema.pre(/^find/, function (this: mongoose.Query<unknown, IAssignment>) {
   if (!this.getOptions().includeSoftDeleted) {
     this.where({ deletedAt: null });
   }
-  next();
 });
 
 assignmentSchema.index({ deletedAt: 1 });

@@ -147,7 +147,7 @@ export async function POST(
             : {}),
         },
       },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (!claimed) {
@@ -158,7 +158,7 @@ export async function POST(
     }
 
     // A late/disconnected request must never overwrite a newer retry or edit.
-    const claimFilter = { _id: lessonId, generationStatus: "generating", updatedAt: claimed.updatedAt };
+    const claimFilter = { _id: lessonId, generationStatus: "generating" as const, updatedAt: claimed.updatedAt };
     const releaseClaim = () => Lesson.updateOne(claimFilter, { $set: { generationStatus: "failed" } });
 
     const targetLevel = extractTargetLevel(course.syllabusPrompt);

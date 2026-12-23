@@ -28,7 +28,7 @@ export async function enforceRateLimit(
   const result = await RateLimit.findOneAndUpdate(
     { key, count: { $lt: limit } },
     { $inc: { count: 1 } },
-    { new: true }
+    { returnDocument: "after" }
   );
 
   if (!result) {

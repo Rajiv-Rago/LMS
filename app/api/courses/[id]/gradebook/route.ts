@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import type { Types } from "mongoose";
 import { dbConnect } from "@/lib/db";
 import { Course, Assignment, Submission } from "@/lib/models";
 import Enrollment from "@/lib/models/Enrollment";
@@ -72,7 +73,7 @@ export async function GET(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const pagedStudents = enrollments.map((e: any) => e.student).filter(Boolean);
 
-    const studentIds = pagedStudents.map((s: { _id: { toString: () => string } }) => s._id);
+    const studentIds = pagedStudents.map((s: { _id: Types.ObjectId }) => s._id);
     const submissions = await Submission.find({
       assignment: { $in: assignments.map((a) => a._id) },
       student: { $in: studentIds },

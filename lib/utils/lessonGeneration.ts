@@ -15,7 +15,7 @@ export function isLessonGenerationActive(lesson: {
 export function availableLessonGenerationFilter(now = Date.now()) {
   return {
     $or: [
-      { generationStatus: { $ne: "generating" } },
+      { generationStatus: { $ne: "generating" as const } },
       { updatedAt: { $lte: new Date(now - LESSON_GENERATION_LEASE_MS) } },
     ],
   };

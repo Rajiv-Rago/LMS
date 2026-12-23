@@ -167,11 +167,10 @@ courseSchema.virtual("isPublished").get(function () {
 });
 
 // Soft-delete: exclude deleted documents from all find queries by default
-courseSchema.pre(/^find/, function (this: mongoose.Query<unknown, ICourse>, next) {
+courseSchema.pre(/^find/, function (this: mongoose.Query<unknown, ICourse>) {
   if (!this.getOptions().includeSoftDeleted) {
     this.where({ deletedAt: null });
   }
-  next();
 });
 
 courseSchema.index({ deletedAt: 1 });

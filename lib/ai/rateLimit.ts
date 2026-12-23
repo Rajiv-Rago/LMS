@@ -73,7 +73,7 @@ export async function checkAIRateLimit(
   const result = await AIUsage.findOneAndUpdate(
     { user: userId, category, dateKey, count: { $lte: limit - cost } },
     { $inc: { count: cost } },
-    { new: true }
+    { returnDocument: "after" }
   );
 
   if (!result) {

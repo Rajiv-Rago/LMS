@@ -91,11 +91,12 @@ Background jobs are in `lib/queue/` (MongoDB queue, or inline when `QUEUE_ENABLE
 
 - Connect with `dbConnect()` from `lib/db.ts`.
 - Define models with `mongoose.models.X || mongoose.model()`.
+- Mongoose 9: `pre` hooks don't take `next`, updates written as a pipeline need `{ updatePipeline: true }`, and `returnDocument: "after"` replaces `new: true`.
 - Aliases: `@/*` is the repository root, `@youtube-core/*` the YouTube core.
 - Files go through `lib/storage`, never direct disk paths.
 - Colours: primary `indigo-600`/`indigo-500`; AI gradient `from-indigo-600 to-violet-600`; YouTube gradient `from-red-600 to-indigo-600`; success `emerald-500`; highlights `amber-500`; neutrals Zinc; email `#4f46e5`.
 
-Stack: Next.js 16 (App Router), React 19, Tailwind CSS 4, MongoDB with Mongoose 8, Auth.js, Zod 4, Jest 30, TypeScript (strict).
+Stack: Next.js 16 (App Router), React 19, Tailwind CSS 4, MongoDB with Mongoose 9, Auth.js, Zod 4, Jest 30, TypeScript (strict).
 
 ## Business rules
 

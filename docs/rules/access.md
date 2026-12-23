@@ -89,6 +89,13 @@ Sessions belong to their user. Sessions for courses the user can no longer view,
 - Enforced in: the routes under `app/api/ai/chat/`.
 - Tested in: `__tests__/integration/ai/tutorSessions.test.ts` ("hides sessions for lost-access and soft-deleted courses in list, detail, and resume, while still allowing owner deletion").
 
+## Account deletion
+
+Deleting an account removes its enrolments, chats, notifications, sessions, submitted text and uploaded files, and anonymises the profile. Grades and quiz attempts stay with the course under "Deleted User".
+
+- Enforced in: `app/api/users/me/delete/route.ts`.
+- Tested in: `__tests__/integration/account/deletion.test.ts` ("removes uploaded files with the account when storage %s").
+
 ## Account export
 
 The export includes the user's own submissions and grades even after they leave a course. Quiz results are reduced the same way as on screen.

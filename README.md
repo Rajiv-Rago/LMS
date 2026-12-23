@@ -24,7 +24,7 @@ A full-stack learning management system with AI-powered content generation. Teac
 |-------|-----------|
 | Framework | Next.js 16 (App Router) |
 | UI | React 19, Tailwind CSS 4 |
-| Database | MongoDB with Mongoose 8 |
+| Database | MongoDB with Mongoose 9 |
 | Auth | Auth.js credentials/OAuth sessions + bcryptjs |
 | Validation | Zod 4 |
 | AI Providers | OpenAI, Anthropic, Google Gemini, Cerebras, OpenRouter |
@@ -35,7 +35,7 @@ A full-stack learning management system with AI-powered content generation. Teac
 
 ### Prerequisites
 
-- Node.js 20.9+ (CI uses 22)
+- Node.js 20.19+ (CI uses 22)
 - MongoDB (local or Atlas)
 
 To run MongoDB in Docker (use `docker start kantigo-mongo` after stopping it):

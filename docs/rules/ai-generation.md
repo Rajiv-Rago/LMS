@@ -10,17 +10,17 @@ Daily allowances reset at midnight UTC.
 | plus | 100 | unlimited |
 | admin | unlimited | unlimited |
 
-`AI_RATE_LIMIT_ENABLED=false` turns limits off. Starting a course generation or content generation costs 1 credit. Module and course-wide generation cost 1 per pending lesson. A single lesson costs 1, unless a bulk request has already paid for it. A first set of learning resources is free; replacing one costs 1.
+`AI_RATE_LIMIT_ENABLED=false` turns limits off. Starting a course generation or content generation costs 1 credit. Module and course-wide generation cost 1 per pending lesson. A single lesson costs 1. A single request for an empty lesson gets 409 while bulk generation has its module reserved, because the bulk request will write it. Course requests are charged only once they are valid and a provider is configured. A first set of learning resources is free; replacing one costs 1.
 
 - Enforced in: `lib/ai/rateLimit.ts` and the AI routes.
-- Tested in: `__tests__/integration/courses/generationReliability.test.ts` ("charges only for pending lessons in a module with mixed states", "does not charge when the lesson is already being generated"), `__tests__/integration/queue/generationRedesign.test.ts` ("charges a lesson once when a bulk request is waiting to run"), `app/api/courses/ai/[courseId]/lessons/[lessonId]/resources/route.test.ts` ("finds the first set for free even when credits are exhausted").
+- Tested in: `__tests__/integration/courses/generationReliability.test.ts` ("charges only for pending lessons in a module with mixed states", "does not charge when the lesson is already being generated"), `__tests__/integration/queue/generationRedesign.test.ts` ("refuses a single request for an empty lesson that bulk will generate"), `app/api/courses/ai/[courseId]/lessons/[lessonId]/resources/route.test.ts` ("finds the first set for free even when credits are exhausted").
 
 ## Refunds
 
-Module and course-wide generation refund credits for work that never reached the queue. A single lesson request cancelled before the provider call is refunded.
+Course, module and course-wide generation refund credits for work that never reached the queue. A single lesson request cancelled before the provider call is refunded.
 
-- Enforced in: the module, `generate-all` and lesson generation routes under `app/api/courses/ai/[courseId]/`.
-- Tested in: `__tests__/integration/courses/generationReliability.test.ts` ("releases module reservation when rate limit blocks and refunds credits when enqueue fails"). No test found for the cancelled lesson refund.
+- Enforced in: `lib/queue/enqueueCharged.ts`, and the module, `generate-all` and lesson generation routes under `app/api/courses/ai/[courseId]/`.
+- Tested in: `__tests__/integration/courses/generationReliability.test.ts` ("releases module reservation when rate limit blocks and refunds credits when enqueue fails"), `__tests__/integration/courses/generation.test.ts` ("returns the credit when the job cannot be queued"). No test found for the cancelled lesson refund.
 
 ## Module reservations
 

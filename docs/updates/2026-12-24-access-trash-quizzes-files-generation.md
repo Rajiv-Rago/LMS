@@ -1,6 +1,6 @@
 # Access, course trash, quizzes, files and generation
 
-Covers `95ed00a..c8a161b`. Current behaviour is described in [docs/rules](../rules/README.md).
+Current behaviour is described in [docs/rules](../rules/README.md).
 
 ## What changed
 
@@ -8,6 +8,9 @@ Covers `95ed00a..c8a161b`. Current behaviour is described in [docs/rules](../rul
 - **Course trash:** deletion is recoverable, with a Trash list and restore. Purging is shared by admins and an opt-in timer, with a 15-minute minimum age.
 - **Quizzes:** answers save as picked, with revision conflicts handled; expired attempts are graded from saved answers; scores follow the assignment's points.
 - **Files:** uploads, downloads and deletion go through local or S3 storage; project files lock on submission; the grading page lists them.
+- **Accounts:** deleting an account also deletes its uploaded files.
+- **Credits:** course requests are charged only when valid, and refunded if they can't be queued.
+- **Libraries:** Mongoose 9, Next.js 16.5 and Zod 4.6. Mongoose 9 needs Node.js 20.19 or later.
 - **Generation:** lesson leases and module reservations prevent double work and double charges; finished content survives failed regeneration; a generated course appears only when complete; jobs have owners and heartbeats.
 
 ## Deployment

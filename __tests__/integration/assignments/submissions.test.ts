@@ -377,6 +377,7 @@ describe("Submissions", () => {
       const { user: student } = await createTestUser({ role: "user" });
       const { course: courseA } = await createTestCourse(teacherA._id, { isPublished: true });
       const { course: courseB } = await createTestCourse(teacherB._id, { isPublished: true });
+      await enrollStudent(courseA._id.toString(), student._id.toString());
       const { assignment: assignmentB } = await createTestAssignment(courseB._id, {
         isPublished: true,
       });
@@ -587,6 +588,7 @@ describe("Submissions", () => {
       const { user: student } = await createTestUser({ role: "user" });
       const { course: courseA } = await createTestCourse(teacherA._id, { isPublished: true });
       const { course: courseB } = await createTestCourse(teacherB._id, { isPublished: true });
+      await enrollStudent(courseA._id.toString(), student._id.toString());
       const { assignment: assignmentA } = await createTestAssignment(courseA._id, {
         isPublished: true,
       });
@@ -638,12 +640,13 @@ describe("Submissions", () => {
   });
 
   describe("GET /api/courses/[id]/assignments/[assignmentId]/submissions/[submissionId]", () => {
-    it("allows student to view own submission", async () => {
+    it("allows enrolled student to view own submission", async () => {
       const { user: teacher } = await createTestUser({ role: "user" });
       const { user: student, token: studentToken } = await createTestUser({
         role: "user",
       });
       const { course } = await createTestCourse(teacher._id, { isPublished: true });
+      await enrollStudent(course._id.toString(), student._id.toString());
       const { assignment } = await createTestAssignment(course._id, {
         isPublished: true,
       });
@@ -718,11 +721,13 @@ describe("Submissions", () => {
       expect(data.submission.student).toBeNull();
     });
 
-    it("returns 404 for other students viewing submission", async () => {
+    it("returns 404 for other enrolled students viewing submission", async () => {
       const { user: teacher } = await createTestUser({ role: "user" });
       const { user: student } = await createTestUser({ role: "user" });
-      const { token: otherToken } = await createTestUser({ role: "user" });
+      const { user: otherStudent, token: otherToken } = await createTestUser({ role: "user" });
       const { course } = await createTestCourse(teacher._id, { isPublished: true });
+      await enrollStudent(course._id.toString(), student._id.toString());
+      await enrollStudent(course._id.toString(), otherStudent._id.toString());
       const { assignment } = await createTestAssignment(course._id, {
         isPublished: true,
       });
@@ -836,6 +841,7 @@ describe("Submissions", () => {
       const { user: student, token: studentToken } = await createTestUser({ role: "user" });
       const { course: courseA } = await createTestCourse(teacherA._id, { isPublished: true });
       const { course: courseB } = await createTestCourse(teacherB._id, { isPublished: true });
+      await enrollStudent(courseA._id.toString(), student._id.toString());
       const { assignment: assignmentA1 } = await createTestAssignment(courseA._id, {
         isPublished: true,
       });

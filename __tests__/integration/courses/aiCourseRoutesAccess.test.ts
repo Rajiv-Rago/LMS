@@ -360,7 +360,7 @@ describe("app/api/courses/ai/[courseId] cross-course ownership checks", () => {
       expect(studentRes.status).toBe(403);
       expect(selectLearningResources).not.toHaveBeenCalled();
 
-      // Shared-with user is currently permitted (unchanged per scope)
+      // Shared-with non-editor gets 403 without credit charge or provider call
       const sharedRes = await resourcesPOST(
         buildRequest(
           "POST",
@@ -374,7 +374,25 @@ describe("app/api/courses/ai/[courseId] cross-course ownership checks", () => {
           }),
         }
       );
-      expect(sharedRes.status).toBe(200);
+      expect(sharedRes.status).toBe(403);
+      expect(enforceAIRateLimit).not.toHaveBeenCalled();
+      expect(selectLearningResources).not.toHaveBeenCalled();
+
+      // Editor (owner) gets 200
+      const ownerRes = await resourcesPOST(
+        buildRequest(
+          "POST",
+          `/api/courses/ai/${first.course._id}/lessons/${first.lesson._id}/resources`,
+          { token: ownerToken }
+        ),
+        {
+          params: Promise.resolve({
+            courseId: first.course._id.toString(),
+            lessonId: first.lesson._id.toString(),
+          }),
+        }
+      );
+      expect(ownerRes.status).toBe(200);
       expect(selectLearningResources).toHaveBeenCalledTimes(1);
     });
   });

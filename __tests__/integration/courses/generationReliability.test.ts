@@ -500,6 +500,53 @@ describe("Lesson streaming generation reliability (Requirement 1 & 5)", () => {
   });
 });
 
+describe("Single-lesson credit charging", () => {
+  async function requestGeneration(lessonFields: Record<string, unknown>) {
+    const { user, token } = await createTestUser();
+    const { course, mod } = await createCourseWithModule(user._id.toString());
+    const lesson = await Lesson.create({
+      title: "Consensus",
+      module: mod._id,
+      contentType: "text",
+      order: 0,
+      isPublished: true,
+      ...lessonFields,
+    });
+    const response = await generateLessonPOST(
+      buildRequest("POST", `/api/courses/ai/${course._id}/lessons/${lesson._id}/generate`, {
+        token,
+        body: {},
+      }),
+      { params: Promise.resolve({ courseId: course._id.toString(), lessonId: lesson._id.toString() }) }
+    );
+    return { response, after: await Lesson.findById(lesson._id).lean() };
+  }
+
+  it("does not charge when the lesson is already being generated", async () => {
+    const { response } = await requestGeneration({ generationStatus: "generating" });
+
+    expect(response.status).toBe(409);
+    expect(enforceAIRateLimit).not.toHaveBeenCalled();
+    expect(mockStreamImpl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { generationStatus: "skeleton" },
+    { generationStatus: "completed", content: "Finished lesson" },
+  ])("leaves a $generationStatus lesson as it was when credits run out", async (fields) => {
+    (enforceAIRateLimit as jest.Mock).mockResolvedValueOnce({
+      blocked: true,
+      response: NextResponse.json({ error: "Rate limited" }, { status: 429 }),
+    });
+
+    const { response, after } = await requestGeneration(fields);
+
+    expect(response.status).toBe(429);
+    expect(after).toMatchObject(fields);
+    expect(mockStreamImpl).not.toHaveBeenCalled();
+  });
+});
+
 describe("Module and course-wide generation credit charging (Requirement 3)", () => {
   it("charges only for pending lessons in a module with mixed states", async () => {
     const { user, token } = await createTestUser();

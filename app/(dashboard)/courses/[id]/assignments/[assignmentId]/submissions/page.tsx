@@ -3,6 +3,7 @@
 import { useEffect, useState, use } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import FileList, { type UploadedFile } from "@/components/project/FileList";
 import { Skeleton, SkeletonTable } from "@/components/ui/Skeleton";
 import Button from "@/components/ui/Button";
 import EmptyState from "@/components/ui/EmptyState";
@@ -12,6 +13,7 @@ interface Assignment {
   _id: string;
   title: string;
   points: number;
+  assignmentType?: "standard" | "quiz" | "project";
 }
 
 interface Submission {
@@ -22,6 +24,7 @@ interface Submission {
   submittedAt?: string;
   content?: string;
   url?: string;
+  files?: UploadedFile[];
 }
 
 export default function SubmissionsPage({
@@ -55,7 +58,7 @@ export default function SubmissionsPage({
         const submissionsData = await submissionsRes.json();
 
         setAssignment(assignmentData.assignment);
-        setSubmissions(submissionsData.submissions);
+        setSubmissions(submissionsData.submissions ?? []);
       } catch { } finally {
         setLoading(false);
       }
@@ -81,7 +84,9 @@ export default function SubmissionsPage({
         const data = await res.json();
         setSubmissions(
           submissions.map((s) =>
-            s._id === selectedSubmission._id ? { ...s, ...data.submission } : s
+            s._id === selectedSubmission._id
+              ? { ...s, ...data.submission, student: s.student }
+              : s
           )
         );
         setSelectedSubmission(null);
@@ -99,6 +104,12 @@ export default function SubmissionsPage({
       </div>
     );
   }
+
+  const isProjectAssignment = assignment?.assignmentType === "project";
+  const selectedFiles = selectedSubmission?.files ?? [];
+  const hasSelectedContent = Boolean(selectedSubmission?.content);
+  const hasSelectedUrl = Boolean(selectedSubmission?.url);
+  const hasSelectedFiles = selectedFiles.length > 0;
 
   return (
     <div className="max-w-6xl mx-auto space-y-6">
@@ -125,56 +136,69 @@ export default function SubmissionsPage({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Submissions List */}
           <div className="space-y-2">
-            {submissions.map((submission) => (
-              <button
-                key={submission._id}
-                onClick={() => {
-                  setSelectedSubmission(submission);
-                  setGradeData({
-                    grade: submission.grade || 0,
-                    feedback: "",
-                  });
-                }}
-                className={`w-full text-left p-4 rounded-lg border transition-colors ${
-                  selectedSubmission?._id === submission._id
-                    ? "border-indigo-500 bg-indigo-50 dark:bg-indigo-900/20"
-                    : "border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:border-zinc-300 dark:hover:border-zinc-700"
-                }`}
-              >
-                <div className="flex items-center justify-between">
-                  <div>
-                    <p className="font-medium text-zinc-900 dark:text-white">
-                      {submission.student?.name ?? "Deleted user"}
-                    </p>
-                    <p className="text-sm text-zinc-500 dark:text-zinc-400">
-                      {submission.student?.email}
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    {submission.status === "graded" ? (
+            {submissions.map((submission) => {
+              const fileCount = submission.files?.length ?? 0;
+
+              return (
+                <button
+                  key={submission._id}
+                  onClick={() => {
+                    setSelectedSubmission(submission);
+                    setGradeData({
+                      grade: submission.grade || 0,
+                      feedback: "",
+                    });
+                  }}
+                  className={`w-full text-left p-4 rounded-lg border transition-colors ${
+                    selectedSubmission?._id === submission._id
+                      ? "border-indigo-500 bg-indigo-50 dark:bg-indigo-900/20"
+                      : "border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:border-zinc-300 dark:hover:border-zinc-700"
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <div>
                       <p className="font-medium text-zinc-900 dark:text-white">
-                        {submission.grade}/{assignment?.points}
+                        {submission.student?.name ?? "Deleted user"}
                       </p>
-                    ) : (
-                      <span
-                        className={`px-2 py-1 text-xs rounded ${
-                          submission.status === "submitted"
-                            ? "bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300"
-                            : "bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300"
-                        }`}
-                      >
-                        {submission.status}
-                      </span>
-                    )}
-                    {submission.submittedAt && (
-                      <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-                        {new Date(submission.submittedAt).toLocaleDateString()}
-                      </p>
-                    )}
+                      {submission.student?.email && (
+                        <p className="text-sm text-zinc-500 dark:text-zinc-400">
+                          {submission.student.email}
+                        </p>
+                      )}
+                      {(isProjectAssignment || fileCount > 0) && (
+                        <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
+                          {fileCount === 0
+                            ? "No files"
+                            : `${fileCount} ${fileCount === 1 ? "file" : "files"}`}
+                        </p>
+                      )}
+                    </div>
+                    <div className="text-right">
+                      {submission.status === "graded" ? (
+                        <p className="font-medium text-zinc-900 dark:text-white">
+                          {submission.grade}/{assignment?.points}
+                        </p>
+                      ) : (
+                        <span
+                          className={`px-2 py-1 text-xs rounded ${
+                            submission.status === "submitted"
+                              ? "bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300"
+                              : "bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300"
+                          }`}
+                        >
+                          {submission.status}
+                        </span>
+                      )}
+                      {submission.submittedAt && (
+                        <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
+                          {new Date(submission.submittedAt).toLocaleDateString()}
+                        </p>
+                      )}
+                    </div>
                   </div>
-                </div>
-              </button>
-            ))}
+                </button>
+              );
+            })}
           </div>
 
           {/* Grading Panel */}
@@ -185,30 +209,44 @@ export default function SubmissionsPage({
               </h2>
 
               {/* Submission Content */}
-              <div className="mb-6">
-                <h3 className="text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-2">
+              <div className="mb-6 space-y-4">
+                <h3 className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
                   Submission
                 </h3>
-                {selectedSubmission.content ? (
+                {hasSelectedContent && (
                   <div className="p-4 bg-zinc-50 dark:bg-zinc-800 rounded-md">
                     <p className="text-zinc-900 dark:text-white whitespace-pre-wrap">
                       {selectedSubmission.content}
                     </p>
                   </div>
-                ) : selectedSubmission.url ? (
+                )}
+                {hasSelectedUrl && (
                   <a
                     href={selectedSubmission.url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="text-indigo-600 hover:underline break-all"
+                    className="text-indigo-600 hover:underline break-all block"
                   >
                     {selectedSubmission.url}
                   </a>
-                ) : (
-                  <p className="text-zinc-500 dark:text-zinc-400">
-                    No content submitted
-                  </p>
                 )}
+                {(hasSelectedFiles || isProjectAssignment) && (
+                  <FileList
+                    files={selectedFiles}
+                    courseId={id}
+                    assignmentId={assignmentId}
+                    canDelete={false}
+                    emptyMessage="No files submitted"
+                  />
+                )}
+                {!hasSelectedContent &&
+                  !hasSelectedUrl &&
+                  !hasSelectedFiles &&
+                  !isProjectAssignment && (
+                    <p className="text-zinc-500 dark:text-zinc-400">
+                      No content submitted
+                    </p>
+                  )}
               </div>
 
               {/* Grading Form */}

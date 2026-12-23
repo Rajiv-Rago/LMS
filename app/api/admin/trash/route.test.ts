@@ -27,8 +27,10 @@ import {
   Report,
   Submission,
 } from "@/lib/models";
-import { MIN_PURGE_AGE_MS, PURGING_SENTINEL, SUBMISSION_UPLOAD_DIR } from "@/lib/courseTrash";
+import { MIN_PURGE_AGE_MS, PURGING_SENTINEL } from "@/lib/courseTrash";
 import { GET, PATCH, DELETE } from "./route";
+
+const SUBMISSION_UPLOAD_DIR = path.join(process.cwd(), "data", "uploads", "submissions");
 
 const createdDirs: string[] = [];
 const originalEnv = { ...process.env };

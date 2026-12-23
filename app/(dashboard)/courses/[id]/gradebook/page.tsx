@@ -3,6 +3,8 @@
 import { useEffect, useState, use } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import { fetchAllPages } from "@/lib/utils/fetchAllPages";
+import IncompleteListNotice from "@/components/ui/IncompleteListNotice";
 import { Skeleton, SkeletonTable } from "@/components/ui/Skeleton";
 
 interface Assignment {
@@ -41,22 +43,28 @@ export default function GradebookPage({
   const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [gradebook, setGradebook] = useState<GradebookEntry[]>([]);
   const [summary, setSummary] = useState<Summary | null>(null);
+  const [incomplete, setIncomplete] = useState(false);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     async function fetchData() {
       try {
-        const res = await fetch(`/api/courses/${id}/gradebook`);
+        const { response, first, items, complete } =
+          await fetchAllPages<GradebookEntry>(
+            `/api/courses/${id}/gradebook`,
+            "gradebook",
+            (entry) => entry.student._id
+          );
 
-        if (!res.ok) {
+        if (!response.ok) {
           router.push(`/courses/${id}/overview`);
           return;
         }
 
-        const data = await res.json();
-        setAssignments(data.assignments);
-        setGradebook(data.gradebook);
-        setSummary(data.summary);
+        setAssignments(first.assignments);
+        setGradebook(items);
+        setSummary(first.summary);
+        setIncomplete(!complete);
       } catch {
         // Handled by error boundary
       } finally {
@@ -89,6 +97,8 @@ export default function GradebookPage({
       <h1 className="text-2xl font-bold text-zinc-900 dark:text-white">
         Gradebook
       </h1>
+
+      {incomplete && <IncompleteListNotice />}
 
       {/* Summary Stats */}
       {summary && (

@@ -40,7 +40,6 @@ interface Assignment {
   instructions?: string;
   projectSettings?: {
     maxFiles: number;
-    maxFileSize: number;
     allowedFileTypes?: string[];
   };
 }
@@ -83,6 +82,7 @@ export default function AssignmentDetailPage({
   const { id, assignmentId } = use(params);
   const [assignment, setAssignment] = useState<Assignment | null>(null);
   const [submission, setSubmission] = useState<Submission | null>(null);
+  const [maxUploadBytes, setMaxUploadBytes] = useState(0);
   const [permissions, setPermissions] = useState<Permissions | null>(null);
   const [accessState, setAccessState] = useState<CourseAccessState | null>(null);
   const [loading, setLoading] = useState(true);
@@ -119,6 +119,7 @@ export default function AssignmentDetailPage({
         setAssignment(data.assignment);
         setSubmission(data.submission);
         setPermissions(data.permissions);
+        setMaxUploadBytes(data.maxUploadBytes);
 
         if (data.submission) {
           setFormData({
@@ -427,7 +428,7 @@ export default function AssignmentDetailPage({
                     courseId={id}
                     assignmentId={assignmentId}
                     maxFiles={assignment.projectSettings?.maxFiles || 5}
-                    maxFileSize={assignment.projectSettings?.maxFileSize || 10 * 1024 * 1024}
+                    maxFileSize={maxUploadBytes}
                     allowedFileTypes={assignment.projectSettings?.allowedFileTypes}
                     currentFileCount={submission?.files?.length || 0}
                     onUploadComplete={() => {

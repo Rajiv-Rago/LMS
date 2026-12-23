@@ -122,6 +122,7 @@ See [`.env.example`](.env.example) for all options. Key variables:
 | `LANGCHAIN_CALLBACKS_BACKGROUND` | No | Set `false` in Vercel/serverless deployments so traces finish before execution ends |
 | `BRAVE_SEARCH_API_KEY` | No | Brave Search API key for reliable server-side course reference search; without it, DuckDuckGo HTML search is best effort |
 | `STORAGE_PROVIDER` | No | `local` (default) or `s3` |
+| `MAX_UPLOAD_SIZE_MB` | No | Largest file a student may upload, in MB (default 4). Vercel refuses requests over 4.5 MB |
 | `EMAIL_PROVIDER` | No | `console` (default), `resend`, `sendgrid`, or `ses` |
 | `APP_URL` | No | Public URL for email links (default: `http://localhost:3000`) |
 | `COURSE_TRASH_DAYS` | No | Days before a trashed course may be purged (default 30) |

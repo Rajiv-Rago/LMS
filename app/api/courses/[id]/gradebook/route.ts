@@ -69,7 +69,7 @@ export async function GET(
 
     const enrollments = await Enrollment.find({ course: id })
       .populate("student", "name email")
-      .sort({ enrolledAt: 1 })
+      .sort({ enrolledAt: 1, _id: 1 })
       .skip(skip)
       .limit(limit);
 

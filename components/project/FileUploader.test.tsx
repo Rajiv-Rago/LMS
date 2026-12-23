@@ -97,7 +97,44 @@ describe("FileUploader", () => {
       });
     fireEvent.change(input, { target: { files: [new File(["x"], "a.txt")] } });
 
-    expect(await findByText(/too large for the server.*one at a time/i)).toBeInTheDocument();
+    expect(await findByText(/too large for the server/i)).toBeInTheDocument();
+    send.mockRestore();
+  });
+
+  it("sends each file in its own request and keeps those already uploaded when one fails", async () => {
+    const onUploadComplete = jest.fn();
+    const { container, findByText } = render(
+      <FileUploader
+        courseId="course-1"
+        assignmentId="assign-1"
+        maxFiles={5}
+        maxFileSize={4 * 1024 * 1024}
+        currentFileCount={0}
+        onUploadComplete={onUploadComplete}
+      />
+    );
+    const sent: string[] = [];
+    const send = jest
+      .spyOn(MockXMLHttpRequest.prototype, "send")
+      .mockImplementation(function (this: MockXMLHttpRequest, body: unknown) {
+        const files = (body as FormData).getAll("files") as File[];
+        sent.push(files.map((f) => f.name).join("+"));
+        if (sent.length === 2) {
+          this.status = 400;
+          this.responseText = JSON.stringify({ error: "Bad file" });
+        }
+        this.onload?.();
+      });
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: ["a.txt", "b.txt", "c.txt"].map((n) => new File(["x"], n)) },
+    });
+
+    expect(
+      await findByText("b.txt: Bad file. 1 of 3 files were uploaded.")
+    ).toBeInTheDocument();
+    expect(sent).toEqual(["a.txt", "b.txt"]);
+    expect(onUploadComplete).toHaveBeenCalledTimes(1);
     send.mockRestore();
   });
 

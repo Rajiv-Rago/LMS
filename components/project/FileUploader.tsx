@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useRef, useCallback } from "react";
+import { formatSizeLimit } from "@/lib/utils/fileSize";
 
 interface FileUploaderProps {
   courseId: string;
@@ -30,7 +31,7 @@ export default function FileUploader({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const remainingSlots = maxFiles - currentFileCount;
-  const maxFileSizeMB = Math.round(maxFileSize / (1024 * 1024));
+  const sizeLimit = formatSizeLimit(maxFileSize);
 
   const validateFiles = useCallback(
     (files: File[]): string | null => {
@@ -40,7 +41,7 @@ export default function FileUploader({
 
       for (const file of files) {
         if (file.size > maxFileSize) {
-          return `File "${file.name}" is too large. Maximum size is ${maxFileSizeMB}MB`;
+          return `File "${file.name}" is too large. Maximum size is ${sizeLimit}`;
         }
 
         if (allowedFileTypes && allowedFileTypes.length > 0) {
@@ -54,7 +55,7 @@ export default function FileUploader({
 
       return null;
     },
-    [remainingSlots, maxFileSize, maxFileSizeMB, allowedFileTypes]
+    [remainingSlots, maxFileSize, sizeLimit, allowedFileTypes]
   );
 
   const uploadFiles = async (files: File[]) => {
@@ -68,56 +69,65 @@ export default function FileUploader({
     setUploading(true);
     setProgress(0);
 
+    const totalBytes = files.reduce((sum, file) => sum + file.size, 0) || 1;
+    let sentBytes = 0;
+    let uploaded = 0;
+
     try {
-      const formData = new FormData();
-      files.forEach((file) => formData.append("files", file));
-
-      const xhr = new XMLHttpRequest();
-
-      // Track progress
-      xhr.upload.addEventListener("progress", (event) => {
-        if (event.lengthComputable) {
-          const percentComplete = Math.round((event.loaded / event.total) * 100);
-          setProgress(percentComplete);
-        }
-      });
-
-      // Handle completion
-      await new Promise<void>((resolve, reject) => {
-        xhr.onload = () => {
-          if (xhr.status >= 200 && xhr.status < 300) {
-            resolve();
-          } else if (xhr.status === 413) {
-            // Sent by the host, so the body may not be JSON
-            reject(
-              new Error(
-                "This upload is too large for the server. Try smaller files, or upload them one at a time."
-              )
-            );
-          } else {
-            try {
-              const response = JSON.parse(xhr.responseText);
-              reject(new Error(response.error || "Upload failed"));
-            } catch {
-              reject(new Error("Upload failed"));
-            }
-          }
-        };
-        xhr.onerror = () => reject(new Error("Network error"));
-
-        xhr.open("POST", `/api/courses/${courseId}/assignments/${assignmentId}/files`);
-        xhr.setRequestHeader("X-Requested-With", "XMLHttpRequest");
-        xhr.send(formData);
-      });
-
-      onUploadComplete();
+      // One request per file, because hosts limit the size of a request
+      for (const file of files) {
+        await sendFile(file, (loaded) =>
+          setProgress(
+            Math.min(100, Math.round(((sentBytes + loaded) / totalBytes) * 100))
+          )
+        );
+        sentBytes += file.size;
+        uploaded++;
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Upload failed");
+      const message = err instanceof Error ? err.message : "Upload failed";
+      setError(
+        files.length > 1
+          ? `${files[uploaded].name}: ${message.replace(/\.$/, "")}. ${uploaded} of ${files.length} files were uploaded.`
+          : message
+      );
     } finally {
       setUploading(false);
       setProgress(0);
+      if (uploaded > 0) onUploadComplete();
     }
   };
+
+  const sendFile = (file: File, onProgress: (loadedBytes: number) => void) =>
+    new Promise<void>((resolve, reject) => {
+      const formData = new FormData();
+      formData.append("files", file);
+
+      const xhr = new XMLHttpRequest();
+      xhr.upload.addEventListener("progress", (event) => {
+        if (event.lengthComputable) onProgress(Math.min(event.loaded, file.size));
+      });
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve();
+        } else if (xhr.status === 413) {
+          // Sent by the host, so the body may not be JSON
+          reject(new Error("This file is too large for the server. Try a smaller one."));
+        } else {
+          try {
+            const response = JSON.parse(xhr.responseText);
+            reject(new Error(response.error || "Upload failed"));
+          } catch {
+            reject(new Error("Upload failed"));
+          }
+        }
+      };
+      xhr.onerror = () => reject(new Error("Network error"));
+
+      xhr.open("POST", `/api/courses/${courseId}/assignments/${assignmentId}/files`);
+      xhr.setRequestHeader("X-Requested-With", "XMLHttpRequest");
+      xhr.send(formData);
+    });
 
   const handleDragEnter = (e: React.DragEvent) => {
     e.preventDefault();
@@ -255,7 +265,7 @@ export default function FileUploader({
             ? `You can upload ${remainingSlots} more file(s) (max ${maxFiles} total)`
             : "Maximum file limit reached"}
         </p>
-        <p>Maximum file size: {maxFileSizeMB}MB</p>
+        <p>Maximum file size: {sizeLimit}</p>
         {allowedFileTypes && allowedFileTypes.length > 0 && (
           <p>Allowed types: {allowedFileTypes.join(", ")}</p>
         )}

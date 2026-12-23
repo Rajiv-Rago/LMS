@@ -4,6 +4,8 @@ import { useEffect, useState, use } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import FileList, { type UploadedFile } from "@/components/project/FileList";
+import { fetchAllPages } from "@/lib/utils/fetchAllPages";
+import IncompleteListNotice from "@/components/ui/IncompleteListNotice";
 import { Skeleton, SkeletonTable } from "@/components/ui/Skeleton";
 import Button from "@/components/ui/Button";
 import EmptyState from "@/components/ui/EmptyState";
@@ -36,6 +38,7 @@ export default function SubmissionsPage({
   const router = useRouter();
   const [assignment, setAssignment] = useState<Assignment | null>(null);
   const [submissions, setSubmissions] = useState<Submission[]>([]);
+  const [incomplete, setIncomplete] = useState(false);
   const [loading, setLoading] = useState(true);
   const [selectedSubmission, setSelectedSubmission] = useState<Submission | null>(null);
   const [gradeData, setGradeData] = useState({ grade: 0, feedback: "" });
@@ -44,21 +47,25 @@ export default function SubmissionsPage({
   useEffect(() => {
     async function fetchData() {
       try {
-        const [assignmentRes, submissionsRes] = await Promise.all([
+        const [assignmentRes, allSubmissions] = await Promise.all([
           fetch(`/api/courses/${id}/assignments/${assignmentId}`),
-          fetch(`/api/courses/${id}/assignments/${assignmentId}/submissions`),
+          fetchAllPages<Submission>(
+            `/api/courses/${id}/assignments/${assignmentId}/submissions`,
+            "submissions",
+            (s) => s._id
+          ),
         ]);
 
-        if (!assignmentRes.ok || !submissionsRes.ok) {
+        if (!assignmentRes.ok || !allSubmissions.response.ok) {
           router.push(`/courses/${id}/assignments`);
           return;
         }
 
         const assignmentData = await assignmentRes.json();
-        const submissionsData = await submissionsRes.json();
 
         setAssignment(assignmentData.assignment);
-        setSubmissions(submissionsData.submissions ?? []);
+        setSubmissions(allSubmissions.items);
+        setIncomplete(!allSubmissions.complete);
       } catch { } finally {
         setLoading(false);
       }
@@ -125,6 +132,8 @@ export default function SubmissionsPage({
       <h1 className="text-2xl font-bold text-zinc-900 dark:text-white">
         Submissions for {assignment?.title}
       </h1>
+
+      {incomplete && <IncompleteListNotice />}
 
       {submissions.length === 0 ? (
         <EmptyState

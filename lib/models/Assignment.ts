@@ -20,7 +20,7 @@ export interface IQuizSettings {
 
 export interface IProjectSettings {
   maxFiles: number; // default: 5
-  maxFileSize: number; // bytes, default: 10MB
+  maxFileSize?: number; // bytes; unset uses MAX_UPLOAD_SIZE_MB
   allowedFileTypes: string[]; // e.g., [".pdf", ".zip"]
 }
 
@@ -73,7 +73,7 @@ const quizSettingsSchema = new mongoose.Schema(
 const projectSettingsSchema = new mongoose.Schema(
   {
     maxFiles: { type: Number, default: 5 },
-    maxFileSize: { type: Number, default: 10 * 1024 * 1024 }, // 10MB
+    maxFileSize: { type: Number }, // unset uses MAX_UPLOAD_SIZE_MB
     allowedFileTypes: [{ type: String }],
   },
   { _id: false }

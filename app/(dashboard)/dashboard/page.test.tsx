@@ -35,7 +35,7 @@ beforeEach(() => {
   global.fetch = jest.fn((url: string | URL | Request, init?: RequestInit) => {
     const urlString = typeof url === "string" ? url : url.toString();
 
-    if (urlString === "/api/courses/ai/my-courses") {
+    if (urlString.startsWith("/api/courses/ai/my-courses?")) {
       return Promise.resolve({
         ok: true,
         json: async () => ({ courses: [] }),

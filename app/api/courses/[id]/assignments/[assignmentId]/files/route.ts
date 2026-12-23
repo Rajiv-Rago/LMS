@@ -8,6 +8,8 @@ import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import path from "path";
 import { randomUUID } from "crypto";
+import { maxUploadBytes } from "@/lib/uploadLimits";
+import { formatSizeLimit } from "@/lib/utils/fileSize";
 import { captureException } from "@/lib/logger";
 import { validateFileMagic } from "@/lib/utils/fileMagic";
 import {
@@ -78,8 +80,7 @@ function validateFile(
   settings: { maxFileSize: number; allowedFileTypes: string[] }
 ): string | null {
   if (file.size > settings.maxFileSize) {
-    const maxMB = Math.round(settings.maxFileSize / (1024 * 1024));
-    return `File too large. Maximum size is ${maxMB}MB`;
+    return `File too large. Maximum size is ${formatSizeLimit(settings.maxFileSize)}`;
   }
 
   if (settings.allowedFileTypes?.length > 0) {
@@ -400,7 +401,7 @@ export async function POST(
     }
 
     const settings = {
-      maxFileSize: assignment.projectSettings?.maxFileSize || 10 * 1024 * 1024,
+      maxFileSize: maxUploadBytes(assignment.projectSettings),
       allowedFileTypes: assignment.projectSettings?.allowedFileTypes || [],
     };
 
@@ -416,9 +417,8 @@ export async function POST(
       const bytes = await file.arrayBuffer();
       const buffer = Buffer.from(bytes);
       if (buffer.length > settings.maxFileSize) {
-        const maxMB = Math.round(settings.maxFileSize / (1024 * 1024));
         return NextResponse.json(
-          { error: `File too large. Maximum size is ${maxMB}MB` },
+          { error: `File too large. Maximum size is ${formatSizeLimit(settings.maxFileSize)}` },
           { status: 400 }
         );
       }

@@ -21,7 +21,7 @@ const post = () => POST(new NextRequest(`http://localhost/api/courses/ai/${cours
 beforeEach(() => {
   jest.resetAllMocks();
   (authenticate as jest.Mock).mockResolvedValue({ userId: 'user', subscriptionTier: 'free' });
-  (getCoursePermissions as jest.Mock).mockResolvedValue({ isSharedWith: true });
+  (getCoursePermissions as jest.Mock).mockResolvedValue({ canEdit: true, isSharedWith: false });
   (Course.findById as jest.Mock).mockResolvedValue({ title: 'Math' });
   (Lesson.findById as jest.Mock).mockResolvedValue({ title: 'Limits', module: 'module', content: 'Original', learningResources: [{ title: 'Existing' }] });
   (Module.findOne as jest.Mock).mockResolvedValue({ title: 'Module' });
@@ -30,10 +30,18 @@ beforeEach(() => {
   (enforceAIRateLimit as jest.Mock).mockResolvedValue({ blocked: false, result: { remaining: 4 } });
   (selectLearningResources as jest.Mock).mockResolvedValue([{ title: 'Practice' }]);
 });
-it('permits shared users, charges one credit and changes only resources', async () => {
+it('permits editors, charges one credit and changes only resources', async () => {
   expect((await post()).status).toBe(200);
   expect(enforceAIRateLimit).toHaveBeenCalledWith('user', 'free', 'credits', 1);
   expect(Lesson.updateOne).toHaveBeenCalledWith(expect.anything(), { $set: { learningResources: [{ title: 'Practice' }] } });
+});
+it('rejects shared-with non-editors before credit charge, provider call, or write', async () => {
+  (getCoursePermissions as jest.Mock).mockResolvedValue({ canEdit: false, isSharedWith: true });
+  expect((await post()).status).toBe(403);
+  expect(enforceAIRateLimit).not.toHaveBeenCalled();
+  expect(selectLearningResources).not.toHaveBeenCalled();
+  expect(Lesson.findOneAndUpdate).not.toHaveBeenCalled();
+  expect(Lesson.updateOne).not.toHaveBeenCalled();
 });
 it('rejects cross-course lessons before charging', async () => {
   (Module.findOne as jest.Mock).mockResolvedValue(null);

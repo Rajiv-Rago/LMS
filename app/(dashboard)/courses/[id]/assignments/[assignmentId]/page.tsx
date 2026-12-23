@@ -1,11 +1,15 @@
 "use client";
 
 import { useEffect, useState, use } from "react";
-import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { FileUploader, FileList, InstructionsViewer } from "@/components/project";
 import { Skeleton, SkeletonText } from "@/components/ui/Skeleton";
 import Button from "@/components/ui/Button";
+import CourseAccessNotice, {
+  type CourseAccessCheckPayload,
+  type CourseAccessState,
+  resolveAccessStateFromCourse,
+} from "@/components/course/CourseAccessNotice";
 
 type AssignmentType = "standard" | "quiz" | "project";
 
@@ -76,10 +80,10 @@ export default function AssignmentDetailPage({
   params: Promise<{ id: string; assignmentId: string }>;
 }) {
   const { id, assignmentId } = use(params);
-  const router = useRouter();
   const [assignment, setAssignment] = useState<Assignment | null>(null);
   const [submission, setSubmission] = useState<Submission | null>(null);
   const [permissions, setPermissions] = useState<Permissions | null>(null);
+  const [accessState, setAccessState] = useState<CourseAccessState | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [formData, setFormData] = useState({
@@ -95,7 +99,18 @@ export default function AssignmentDetailPage({
         );
 
         if (!res.ok) {
-          router.push(`/courses/${id}/assignments`);
+          if (res.status === 403 || res.status === 401) {
+            const courseRes = await fetch(`/api/courses/${id}`).catch(() => null);
+            const courseData: CourseAccessCheckPayload | null = courseRes?.ok
+              ? await courseRes.json().catch(() => null)
+              : null;
+            setAccessState(resolveAccessStateFromCourse(courseRes, courseData));
+          } else if (res.status === 404) {
+            const courseRes = await fetch(`/api/courses/${id}`).catch(() => null);
+            setAccessState(courseRes?.ok ? "not_found" : resolveAccessStateFromCourse(courseRes));
+          } else {
+            setAccessState("error");
+          }
           return;
         }
 
@@ -110,12 +125,14 @@ export default function AssignmentDetailPage({
             url: data.submission.url || "",
           });
         }
-      } catch { } finally {
+      } catch {
+        setAccessState("error");
+      } finally {
         setLoading(false);
       }
     }
     fetchData();
-  }, [id, assignmentId, router]);
+  }, [id, assignmentId]);
 
   const handleSubmit = async (asDraft: boolean) => {
     setSubmitting(true);
@@ -166,6 +183,20 @@ export default function AssignmentDetailPage({
         </div>
         <Skeleton className="h-10 w-32" />
       </div>
+    );
+  }
+
+  if (accessState) {
+    return (
+      <CourseAccessNotice
+        courseId={id}
+        state={accessState}
+        resourceLabel="this assignment"
+        notFoundTitle="Assignment not found"
+        notFoundDescription="This assignment could not be found or is no longer available."
+        backHref={`/courses/${id}/assignments`}
+        backLabel="Back to assignments"
+      />
     );
   }
 

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { dbConnect } from "@/lib/db";
 import { Course, Assignment, Module } from "@/lib/models";
 import { authenticate, requireCsrf } from "@/lib/auth";
-import { getCoursePermissions } from "@/lib/auth/coursePermissions";
+import { getCoursePermissions, canReadCourseAssignments } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import { captureException } from "@/lib/logger";
 import { parsePagination, paginationMeta } from "@/lib/utils/pagination";
@@ -57,6 +57,10 @@ export async function GET(
 
     const user = await authenticate(request);
 
+    if (!user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     await dbConnect();
 
     const course = await Course.findById(id);
@@ -65,9 +69,9 @@ export async function GET(
       return NextResponse.json({ error: "Course not found" }, { status: 404 });
     }
 
-    const perms = user ? await getCoursePermissions(course, user) : null;
+    const perms = await getCoursePermissions(course, user);
 
-    if (!perms || !perms.canView) {
+    if (!canReadCourseAssignments(perms)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 

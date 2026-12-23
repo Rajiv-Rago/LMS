@@ -28,7 +28,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const course = await Course.findById(courseId);
     if (!course) return NextResponse.json({ error: 'Course not found' }, { status: 404 });
     const permissions = await getCoursePermissions(course, user);
-    if (!permissions.canEdit && !permissions.isSharedWith) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    if (!permissions.canEdit) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     const lesson = await Lesson.findById(lessonId);
     if (!lesson || !await Module.findOne({ _id: lesson.module, course: courseId })) return NextResponse.json({ error: 'Lesson does not belong to this course' }, { status: 404 });
     const resolved = resolveProvider({ coursePreferences: course.aiPreferences, userPreferences: await getUserAIPreferences(user.userId) });

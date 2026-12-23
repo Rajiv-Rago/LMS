@@ -76,7 +76,7 @@ export async function PATCH(request: NextRequest) {
     }
 
     const dbUser = await User.findByIdAndUpdate(user.userId, updateOp, {
-      new: true,
+      returnDocument: "after",
     }).select("aiPreferences");
 
     if (!dbUser) {

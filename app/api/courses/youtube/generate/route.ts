@@ -4,7 +4,7 @@ import { AIProviderName, AITier } from "@/lib/ai/types";
 import { resolveProvider } from "@/lib/ai/utils/providerResolver";
 import { getUserAIPreferences } from "@/lib/ai/utils/userPreferences";
 import { youtubePathFormSchema } from "@/lib/validation/youtubeSchemas";
-import { enqueueJob } from "@/lib/queue";
+import { enqueueChargedJob } from "@/lib/queue/enqueueCharged";
 import { enforceAIRateLimit, addRateLimitHeaders } from "@/lib/ai/rateLimit";
 import { env } from "@/lib/env";
 import { captureException } from "@/lib/logger";
@@ -22,11 +22,6 @@ export async function POST(request: NextRequest) {
 
     const verifyError = requireVerifiedEmail(user);
     if (verifyError) return verifyError;
-
-    // Rate limit check
-    const subTier = user.role === "admin" ? ("admin" as const) : user.subscriptionTier;
-    const rateCheck = await enforceAIRateLimit(user.userId, subTier, "credits");
-    if (rateCheck.blocked) return rateCheck.response;
 
     if (!env.YOUTUBE_API_KEY) {
       return NextResponse.json(
@@ -69,11 +64,16 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const jobId = await enqueueJob({
+    // Charge last, once the request is known to be valid
+    const subTier = user.role === "admin" ? ("admin" as const) : user.subscriptionTier;
+    const rateCheck = await enforceAIRateLimit(user.userId, subTier, "credits");
+    if (rateCheck.blocked) return rateCheck.response;
+
+    const jobId = await enqueueChargedJob({
       type: "ai.generate-youtube-path",
       data: { topic, skillLevel, teachingStyle, videoLengthPreference, pathVariant, tier, provider, model },
       userId: user.userId,
-    });
+    }, subTier, rateCheck.result);
 
     const jsonResponse = NextResponse.json({ jobId }, { status: 202 });
     addRateLimitHeaders(jsonResponse, rateCheck.result);

@@ -225,7 +225,7 @@ export async function DELETE(
     const updated = await Course.findOneAndUpdate(
       { _id: id, deletedAt: null },
       { $set: { deletedAt } },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (!updated) {

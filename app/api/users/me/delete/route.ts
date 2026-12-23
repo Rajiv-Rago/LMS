@@ -11,6 +11,7 @@ import {
   AuthSession,
 } from "@/lib/models";
 import Enrollment from "@/lib/models/Enrollment";
+import { deleteSubmissionFiles } from "@/lib/submissionFiles";
 import { captureException } from "@/lib/logger";
 
 const deleteAccountSchema = z.object({
@@ -54,6 +55,10 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
+    const submissionIds = await Submission.distinct("_id", {
+      student: user.userId,
+    });
+
     await withTransaction(async (session) => {
       // Anonymize submissions (preserve data integrity for grading)
       await Submission.updateMany(
@@ -63,6 +68,7 @@ export async function DELETE(request: NextRequest) {
             content: "[deleted]",
             fileUrl: null,
             url: null,
+            files: [],
           },
         },
         { session }
@@ -91,6 +97,14 @@ export async function DELETE(request: NextRequest) {
       userDoc.aiPreferences = undefined;
       await userDoc.save({ session });
     });
+
+    // Files go only after the records no longer point at them. The account is
+    // already deleted, so a storage failure is logged rather than returned.
+    try {
+      await deleteSubmissionFiles(submissionIds);
+    } catch (error) {
+      captureException(error, { operation: "Delete account files error" });
+    }
 
     // The account is soft-deleted, so authenticate()'s User lookup now fails
     // and the Auth.js session dies on its own — no cookie to clear.

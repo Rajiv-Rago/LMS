@@ -69,7 +69,7 @@ export async function processClaimedJob(
   heartbeatIntervalMs = HEARTBEAT_INTERVAL_MS
 ): Promise<void> {
   activeJobs++;
-  const claimFilter = { _id: jobId, status: "processing", claimToken };
+  const claimFilter = { _id: jobId, status: "processing" as const, claimToken };
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
   try {

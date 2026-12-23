@@ -37,7 +37,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const claimed = await Lesson.findOneAndUpdate({
       _id: lessonId, generationStatus: { $ne: 'generating' },
       $or: [{ resourceRefreshStartedAt: null }, { resourceRefreshStartedAt: { $lt: new Date(Date.now() - 120000) } }],
-    }, { $set: { resourceRefreshStartedAt: startedAt } }, { new: true });
+    }, { $set: { resourceRefreshStartedAt: startedAt } }, { returnDocument: "after" });
     if (!claimed) return NextResponse.json({ error: 'This lesson is busy. Please try again shortly.' }, { status: 409 });
     claim = { _id: lessonId, resourceRefreshStartedAt: startedAt };
     const rate = claimed.learningResources?.length

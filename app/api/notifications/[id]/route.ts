@@ -32,7 +32,7 @@ export async function PATCH(
     const notification = await Notification.findOneAndUpdate(
       { _id: id, userId: user.userId },
       { $set: { read: true } },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (!notification) {

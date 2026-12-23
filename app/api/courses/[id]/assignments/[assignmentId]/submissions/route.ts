@@ -187,14 +187,32 @@ export async function POST(
           { status: 400 }
         );
       }
-      if (content !== undefined) submission.content = content;
-      if (fileUrl !== undefined) submission.fileUrl = fileUrl;
-      if (url !== undefined) submission.url = url;
-      if (status !== undefined) submission.status = status;
-      if (validation.data.status === "submitted") {
-        submission.submittedAt = new Date();
+      // Match the status read above so a save can't reopen work graded meanwhile.
+      // Raising the version makes a grade based on the old answer conflict.
+      const updated = await Submission.findOneAndUpdate(
+        { _id: submission._id, status: submission.status },
+        {
+          $set: {
+            ...(content !== undefined && { content }),
+            ...(fileUrl !== undefined && { fileUrl }),
+            ...(url !== undefined && { url }),
+            ...(status !== undefined && { status }),
+            ...(status === "submitted" && { submittedAt: new Date() }),
+          },
+          $inc: { __v: 1 },
+        },
+        { returnDocument: "after", runValidators: true }
+      );
+      if (!updated) {
+        return NextResponse.json(
+          {
+            error:
+              "This submission changed while you were saving it. Reload and try again.",
+          },
+          { status: 409 }
+        );
       }
-      await submission.save();
+      submission = updated;
     } else {
       submission = await Submission.create({
         ...validation.data,

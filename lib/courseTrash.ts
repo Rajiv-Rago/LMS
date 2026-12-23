@@ -196,7 +196,7 @@ export async function restoreTrashedCourse(
       deletedAt: { $gt: minDeletedAt },
     },
     { $set: { deletedAt: null } },
-    { includeSoftDeleted: true, new: true }
+    { includeSoftDeleted: true, returnDocument: "after" }
   );
 
   if (restored) {

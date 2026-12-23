@@ -140,7 +140,7 @@ export function isAuthoredLesson(lesson: {
 export function availableLessonGenerationFilter(now = Date.now()) {
   return {
     $or: [
-      { generationStatus: { $ne: "generating" } },
+      { generationStatus: { $ne: "generating" as const } },
       { updatedAt: { $lte: new Date(now - LESSON_GENERATION_LEASE_MS) } },
     ],
   };
@@ -216,7 +216,7 @@ export function isLessonPendingGeneration(
  */
 export function pendingLessonGenerationFilter(now = Date.now()) {
   return {
-    contentType: { $nin: ["video", "file"] },
+    contentType: { $nin: ["video", "file"] as ("video" | "file")[] },
     content: { $not: /\S/ },
     videoUrl: { $not: /\S/ },
     ...availableLessonClaimFilter(now),

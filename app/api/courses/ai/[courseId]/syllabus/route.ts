@@ -362,7 +362,7 @@ export async function DELETE(
     const course = await Course.findOneAndUpdate(
       { _id: courseId, owner: user.userId },
       { $set: { deletedAt } },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (!course) {

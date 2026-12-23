@@ -60,7 +60,7 @@ async function ensureDraftSubmission(assignmentId: string, studentId: string) {
           deletedAt: null,
         },
       },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: "after" }
     );
   } catch (error) {
     if (isDuplicateKeyError(error)) {
@@ -228,7 +228,7 @@ async function storeAndAttach({
             files: { $each: uploadedFiles },
           },
         },
-        { new: true }
+        { returnDocument: "after" }
       );
     } catch (dbError) {
       // The write may have been committed even though the reply was lost
@@ -585,7 +585,7 @@ export async function DELETE(
       {
         $pull: { files: { id: fileId } },
       },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (!updatedSubmission) {

@@ -11,6 +11,7 @@ import {
   stripQuizQuestionAnswers,
 } from "@/lib/utils/quizGrader";
 import { captureException } from "@/lib/logger";
+import { deleteSubmissionFiles } from "@/lib/submissionFiles";
 
 const quizQuestionSchema = z.object({
   id: z.string(),
@@ -288,10 +289,28 @@ export async function DELETE(
       );
     }
 
+    let submissionIds: string[] = [];
     await withTransaction(async (session) => {
+      const docs = await Submission.find({ assignment: assignmentId }, { _id: 1 })
+        .setOptions({ includeSoftDeleted: true })
+        .session(session ?? null)
+        .lean();
+      submissionIds = docs.map((s) => s._id.toString());
       await Submission.deleteMany({ assignment: assignmentId }, { session });
       await assignment.deleteOne({ session });
     });
+
+    // Only after the commit: a stray file is harmless, a record whose file is
+    // gone is not. The assignment is deleted even if this fails.
+    try {
+      await deleteSubmissionFiles(submissionIds);
+    } catch (error) {
+      captureException(error, {
+        operation: "Delete assignment file cleanup",
+        assignmentId,
+        submissionIds,
+      });
+    }
 
     return NextResponse.json({ message: "Assignment deleted successfully" });
   } catch (error) {

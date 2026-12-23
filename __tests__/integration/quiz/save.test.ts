@@ -116,6 +116,18 @@ describe("POST /api/courses/[id]/assignments/[assignmentId]/quiz/save", () => {
       { params }
     );
 
+    await SAVE(
+      buildRequest(
+        "POST",
+        `/api/courses/${course._id}/assignments/${assignment._id}/quiz/save`,
+        {
+          token: studentToken,
+          body: { attemptNumber: 1, draftRevision: 1, answers: { q1: 0 } },
+        }
+      ),
+      { params }
+    );
+
     // Save rev 2
     const rev2 = await SAVE(
       buildRequest(
@@ -258,7 +270,7 @@ describe("POST /api/courses/[id]/assignments/[assignmentId]/quiz/save", () => {
     expect((await parseResponse(expiredRes)).status).toBe(409);
   });
 
-  it("handles concurrent save requests without losing the latest revision", async () => {
+  it("handles concurrent save requests so that only one replaces the draft", async () => {
     const { user: teacher } = await createTestUser({ role: "user" });
     const { user: student, token: studentToken } = await createTestUser({ role: "user" });
     const { course } = await createTestCourse(teacher._id, { isPublished: true });
@@ -278,20 +290,16 @@ describe("POST /api/courses/[id]/assignments/[assignmentId]/quiz/save", () => {
       { params }
     );
 
-    // Dispatch rev 1, 2, 3 concurrently
+    // Three tabs at the same revision save at once
     const results = await Promise.all(
-      [
-        { rev: 1, answers: { q1: 0 } },
-        { rev: 2, answers: { q1: 1 } },
-        { rev: 3, answers: { q1: 1, q2: 1 } },
-      ].map(({ rev, answers }) =>
+      [{ q1: 0 }, { q1: 1 }, { q1: 2 }].map((answers) =>
         SAVE(
           buildRequest(
             "POST",
             `/api/courses/${course._id}/assignments/${assignment._id}/quiz/save`,
             {
               token: studentToken,
-              body: { attemptNumber: 1, draftRevision: rev, answers },
+              body: { attemptNumber: 1, draftRevision: 1, answers },
             }
           ),
           { params }
@@ -299,21 +307,15 @@ describe("POST /api/courses/[id]/assignments/[assignmentId]/quiz/save", () => {
       )
     );
 
-    // Every request either succeeded (200) or saw a revision conflict (409) — never 500
-    for (const r of results) {
-      expect([200, 409]).toContain(r.status);
-    }
-    // Highest revision (3) must always succeed and persist
-    expect(results[2].status).toBe(200);
-
+    // Exactly one wins; the others are told to merge
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409, 409]);
+    const winner = results.findIndex((r) => r.status === 200);
     const stored = await Submission.findOne({
       assignment: assignment._id,
       student: student._id,
     });
-    expect(stored!.quizAttempts![0].draftRevision).toBe(3);
     expect(stored!.toObject().quizAttempts![0].draft).toEqual([
-      { questionId: "q1", selectedAnswer: 1 },
-      { questionId: "q2", selectedAnswer: 1 },
+      { questionId: "q1", selectedAnswer: winner },
     ]);
   });
 });

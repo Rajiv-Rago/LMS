@@ -26,7 +26,8 @@ export default function QuizTimer({
     return `${minutes}:${secs.toString().padStart(2, "0")}`;
   }, []);
 
-  const [deadline] = useState(() => Date.now() + initialSeconds * 1000);
+  // Monotonic, so changing the device clock does not move the deadline
+  const [deadline] = useState(() => performance.now() + initialSeconds * 1000);
   const fired = useRef(false);
   const onTimeUpRef = useRef(onTimeUp);
 
@@ -38,7 +39,7 @@ export default function QuizTimer({
     if (isPaused || fired.current) return;
 
     function tick() {
-      const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      const left = Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
       setSeconds(left);
       if (left === 0 && !fired.current) {
         fired.current = true;

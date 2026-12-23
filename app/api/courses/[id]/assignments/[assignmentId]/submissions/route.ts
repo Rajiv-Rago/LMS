@@ -204,7 +204,17 @@ export async function POST(
       });
     }
 
-    return NextResponse.json({ submission }, { status: submission.isNew ? 201 : 200 });
+    // A quiz converted to another type still carries its attempts
+    return NextResponse.json(
+      {
+        submission: sanitizeSubmissionForViewer(
+          submission,
+          assignment,
+          perms.canEdit
+        ),
+      },
+      { status: submission.isNew ? 201 : 200 }
+    );
   } catch (error) {
     captureException(error, { operation: "Create submission error" });
     return NextResponse.json(

@@ -20,6 +20,8 @@ export interface IQuizAttempt {
   draft?: IQuizDraftAnswer[];
   answers: IQuizAnswer[];
   score: number;
+  /** Question points available when the attempt was graded */
+  totalPoints?: number;
   startedAt: Date;
   completedAt?: Date;
 }
@@ -86,6 +88,7 @@ const quizAttemptSchema = new mongoose.Schema(
     },
     answers: [quizAnswerSchema],
     score: { type: Number, required: true },
+    totalPoints: { type: Number },
     startedAt: { type: Date, required: true },
     completedAt: { type: Date },
   },

@@ -7,10 +7,14 @@ import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import {
   assignmentScore,
+  attemptScore,
+  bestScaledScore,
+  checkDraftRevision,
+  draftFrom,
   finishQuiz,
   isAttemptValid,
-  quizBestScore,
   quizQuestionPoints,
+  savedAnswers,
 } from "@/lib/utils/quizGrader";
 import { captureException } from "@/lib/logger";
 
@@ -101,7 +105,7 @@ export async function POST(
       );
     }
 
-    const { answers, attemptNumber } = validation.data;
+    const { answers, attemptNumber, draftRevision } = validation.data;
     const submissionId = submission._id;
     // A repeat submit for an earlier attempt returns that attempt's result,
     // even if a newer one has been started since
@@ -125,6 +129,27 @@ export async function POST(
     for (let retries = 0; ; retries++) {
       if (currentAttempt.completedAt) {
         break;
+      }
+
+      // Late submissions are graded from the draft, so only one that is still
+      // in time could discard answers saved elsewhere
+      if (
+        active &&
+        checkDraftRevision(
+          currentAttempt,
+          draftRevision,
+          draftFrom(assignment.questions ?? [], answers)
+        ) === "conflict"
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              "Your saved answers were changed in another tab or device. Check the answers shown, then submit again.",
+            draftRevision: currentAttempt.draftRevision ?? 0,
+            answers: savedAnswers(currentAttempt),
+          },
+          { status: 409 }
+        );
       }
 
       finishQuiz(
@@ -164,7 +189,7 @@ export async function POST(
       }
     }
 
-    const total = quizQuestionPoints(assignment);
+    const score = attemptScore(currentAttempt, assignment);
     const response: {
       score: number;
       totalPoints: number;
@@ -181,14 +206,16 @@ export async function POST(
         points: number;
       }>;
     } = {
-      score: assignmentScore(currentAttempt.score, total, assignment.points),
+      score,
       totalPoints: assignment.points,
-      percentage: total ? Math.round((currentAttempt.score / total) * 100) : 0,
-      bestScore: assignmentScore(
-        quizBestScore(submission) ?? currentAttempt.score,
-        total,
-        assignment.points
+      percentage: Math.round(
+        assignmentScore(
+          currentAttempt.score,
+          currentAttempt.totalPoints ?? quizQuestionPoints(assignment),
+          100
+        )
       ),
+      bestScore: bestScaledScore(submission, assignment) ?? score,
       attemptNumber: currentAttempt.attemptNumber,
     };
 

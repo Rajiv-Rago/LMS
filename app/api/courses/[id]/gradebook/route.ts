@@ -96,7 +96,7 @@ export async function GET(
       assignments.length && studentIds.length
         ? await Submission.find(
             filter,
-            `${fields} quizAttempts.startedAt quizAttempts.completedAt quizAttempts.score`
+            `${fields} quizAttempts.startedAt quizAttempts.completedAt quizAttempts.score quizAttempts.totalPoints`
           )
         : [];
 

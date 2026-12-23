@@ -140,6 +140,7 @@ describe("QuizPage save, resume, conflict resync, and expiry", () => {
             },
             questions: [
               { id: "q1", question: "Q1?", options: ["Wrong", "Right"], points: 1 },
+              { id: "q2", question: "Q2?", options: ["No", "Yes"], points: 1 },
             ],
             totalPoints: 100,
           });
@@ -149,7 +150,10 @@ describe("QuizPage save, resume, conflict resync, and expiry", () => {
           callLog.push(`save:${parsed.draftRevision}`);
           if (parsed.draftRevision === 1) {
             return conflictReady.then(() =>
-              jsonResponse({ error: "Draft conflict", draftRevision: 4 }, 409)
+              jsonResponse(
+                { error: "Draft conflict", draftRevision: 4, answers: { q2: 1 } },
+                409
+              )
             );
           }
           return jsonResponse({ saved: true, draftRevision: parsed.draftRevision });
@@ -181,9 +185,8 @@ describe("QuizPage save, resume, conflict resync, and expiry", () => {
       expect(callLog).toEqual(["save:1"]);
 
       // Timer expires while save rev 1 is still in flight -> submit MUST wait
-      jest.setSystemTime(new Date("2026-06-01T12:00:02.000Z"));
       await act(async () => {
-        jest.advanceTimersByTime(500);
+        jest.advanceTimersByTime(1500);
       });
       expect(callLog).toEqual(["save:1"]);
 
@@ -196,10 +199,83 @@ describe("QuizPage save, resume, conflict resync, and expiry", () => {
       await waitFor(() => {
         expect(callLog).toEqual(["save:1", "save:5", "submit:6"]);
       });
+      const submitted = mockFetch.mock.calls.find(([u]) => u.endsWith("/submit"))!;
+      expect(JSON.parse(submitted[1].body).answers).toEqual({ q1: 1, q2: 1 });
 
       await screen.findByText("100%");
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  /** A timed attempt with one question, resumed from the start screen */
+  async function openAttempt(
+    handle: (url: string, init?: RequestInit) => ReturnType<typeof jsonResponse>
+  ) {
+    mockFetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (url.endsWith("/quiz/start")) {
+        return jsonResponse({
+          answers: {},
+          attempt: { draftRevision: 0, attemptNumber: 1, remainingTime: 600 },
+          questions: [{ id: "q1", question: "Q1?", options: ["Alpha", "Beta"], points: 1 }],
+        });
+      }
+      return handle(url, init);
+    });
+    await renderQuizPage();
+    await act(async () => {
+      fireEvent.click(await screen.findByRole("button", { name: "Start Quiz" }));
+    });
+  }
+  const info = {
+    quiz: { title: "Quiz", points: 10, dueDate: "2026-12-31", questionCount: 1 },
+    attempts: [],
+    bestScore: null,
+  };
+
+  it("shows answers as unsaved while offline and saves them when the connection returns", async () => {
+    let online = false;
+    await openAttempt((url) => {
+      if (url.endsWith("/quiz")) return jsonResponse(info);
+      if (!online) return Promise.reject(new Error("offline"));
+      return jsonResponse({ saved: true, draftRevision: 1 });
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Beta"));
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("Answers not saved");
+
+    online = true;
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    const [url, init] = mockFetch.mock.calls.at(-1)!;
+    expect(url).toContain("/quiz/save");
+    expect(JSON.parse(init.body).answers).toEqual({ q1: 1 });
+  });
+
+  it("corrects the countdown from the server when the tab becomes visible", async () => {
+    let loaded = false;
+    await openAttempt(() => {
+      if (!loaded) {
+        loaded = true;
+        return jsonResponse(info);
+      }
+      return jsonResponse({
+        ...info,
+        attempts: [{ attemptNumber: 1 }],
+        hasActiveAttempt: true,
+        remainingTime: 42,
+      });
+    });
+    expect(screen.getByText("10:00")).toBeInTheDocument();
+
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+
+    expect(screen.getByText("0:42")).toBeInTheDocument();
   });
 });

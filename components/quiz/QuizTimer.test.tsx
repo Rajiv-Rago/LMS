@@ -7,6 +7,19 @@ describe("QuizTimer", () => {
     jest.useFakeTimers();
   });
 
+  it("ignores changes to the device clock", () => {
+    const onTimeUp = jest.fn();
+    render(<QuizTimer initialSeconds={120} onTimeUp={onTimeUp} />);
+
+    jest.setSystemTime(Date.now() + 3_600_000);
+    act(() => {
+      jest.advanceTimersByTime(1000);
+    });
+
+    expect(screen.getByText("1:59")).toBeInTheDocument();
+    expect(onTimeUp).not.toHaveBeenCalled();
+  });
+
   afterEach(() => {
     jest.useRealTimers();
   });
@@ -18,8 +31,9 @@ describe("QuizTimer", () => {
     render(<QuizTimer initialSeconds={120} onTimeUp={onTimeUp} />);
     expect(screen.getByText("2:00")).toBeInTheDocument();
 
-    // Simulate a backgrounded tab where wall clock jumps 95 seconds before the next tick
-    jest.setSystemTime(new Date("2026-06-01T12:01:35.000Z"));
+    // Simulate a backgrounded tab: 95 seconds pass before the next tick
+    const now = performance.now();
+    const elapsed = jest.spyOn(performance, "now").mockReturnValue(now + 95_000);
     act(() => {
       jest.advanceTimersByTime(250);
     });
@@ -28,13 +42,14 @@ describe("QuizTimer", () => {
     expect(onTimeUp).not.toHaveBeenCalled();
 
     // Jump past deadline: fires onTimeUp exactly once
-    jest.setSystemTime(new Date("2026-06-01T12:02:05.000Z"));
+    elapsed.mockReturnValue(now + 125_000);
     act(() => {
       jest.advanceTimersByTime(1000);
     });
 
     expect(screen.getByText("0:00")).toBeInTheDocument();
     expect(onTimeUp).toHaveBeenCalledTimes(1);
+    elapsed.mockRestore();
   });
 
   it("calls the latest onTimeUp callback without resetting the deadline across re-renders", () => {

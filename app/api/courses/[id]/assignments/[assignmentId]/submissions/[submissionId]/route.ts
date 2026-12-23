@@ -206,6 +206,15 @@ export async function PATCH(
 
     return NextResponse.json({ submission });
   } catch (error) {
+    if (error instanceof Error && error.name === "VersionError") {
+      return NextResponse.json(
+        {
+          error:
+            "This submission changed while you were grading it. Reload and try again.",
+        },
+        { status: 409 }
+      );
+    }
     captureException(error, { operation: "Grade submission error" });
     return NextResponse.json(
       { error: "Internal server error" },

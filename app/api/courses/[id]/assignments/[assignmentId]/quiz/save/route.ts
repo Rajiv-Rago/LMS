@@ -5,11 +5,16 @@ import { Course, Assignment, Submission } from "@/lib/models";
 import { authenticate, requireCsrf } from "@/lib/auth";
 import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
-import { isAttemptValid, savedAnswers } from "@/lib/utils/quizGrader";
+import {
+  checkDraftRevision,
+  draftFrom,
+  isAttemptValid,
+  savedAnswers,
+} from "@/lib/utils/quizGrader";
 import { captureException } from "@/lib/logger";
 
 const saveQuizSchema = z.object({
-  draftRevision: z.number().int().positive().max(2147483647).optional(),
+  draftRevision: z.number().int().positive().max(2147483647),
   attemptNumber: z.number().int().positive(),
   answers: z.record(z.string(), z.number().int().nonnegative()),
 });
@@ -109,14 +114,7 @@ export async function POST(
       assignment.quizSettings?.timeLimit
     );
 
-    const draft = (assignment.questions ?? []).flatMap((q) => {
-      const selectedAnswer = answers[q.id];
-      return Number.isInteger(selectedAnswer) &&
-        selectedAnswer >= 0 &&
-        selectedAnswer < q.options.length
-        ? [{ questionId: q.id, selectedAnswer }]
-        : [];
-    });
+    const draft = draftFrom(assignment.questions ?? [], answers);
 
     for (let retries = 0; ; retries++) {
       if (currentAttempt.completedAt || !active) {
@@ -130,30 +128,34 @@ export async function POST(
         );
       }
 
-      const stored = currentAttempt.draftRevision ?? 0;
-      const revision = requestedRevision ?? stored + 1;
-
-      if (revision <= stored) {
-        const saved = savedAnswers(currentAttempt);
-        if (
-          revision === stored &&
-          draft.length === Object.keys(saved).length &&
-          draft.every((a) => saved[a.questionId] === a.selectedAnswer)
-        ) {
-          return NextResponse.json({ saved: true, draftRevision: stored });
-        }
+      const check = checkDraftRevision(currentAttempt, requestedRevision, draft);
+      if (check === "replay") {
+        return NextResponse.json({
+          saved: true,
+          draftRevision: requestedRevision,
+        });
+      }
+      if (check === "conflict") {
+        // The student's own draft, for the page to merge its picks into
         return NextResponse.json(
-          { error: "Draft conflict", draftRevision: stored },
+          {
+            error: "Draft conflict",
+            draftRevision: currentAttempt.draftRevision ?? 0,
+            answers: savedAnswers(currentAttempt),
+          },
           { status: 409 }
         );
       }
 
-      currentAttempt.draftRevision = revision;
+      currentAttempt.draftRevision = requestedRevision;
       currentAttempt.draft = draft;
 
       try {
         await submission.save();
-        return NextResponse.json({ saved: true, draftRevision: revision });
+        return NextResponse.json({
+          saved: true,
+          draftRevision: requestedRevision,
+        });
       } catch (error) {
         if (
           !(error instanceof Error) ||

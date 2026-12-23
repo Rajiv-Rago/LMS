@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, useCallback, use } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { quizQueue } from "@/lib/utils/quizQueue";
+import { quizSync, type QuizSync } from "@/lib/utils/quizSync";
 import { QuestionCard, QuizTimer, QuizResults } from "@/components/quiz";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useQuizTutorVisibility } from "@/components/tutor/FloatingTutor";
@@ -141,8 +141,10 @@ export default function QuizPage({
     fetchQuizInfo();
   }, [id, assignmentId, router]);
 
-  const enqueue = useRef(quizQueue());
-  const finishing = useRef(false);
+  const syncRef = useRef<QuizSync | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  // Remounts the timer whenever the server's remaining time is read again
+  const [clock, setClock] = useState({ seconds: 0, reading: 0 });
 
   // Start or continue quiz
   const startQuiz = useCallback(async () => {
@@ -161,8 +163,42 @@ export default function QuizPage({
       }
 
       const data = await res.json();
-      finishing.current = false;
-      enqueue.current = quizQueue(data.attempt.draftRevision ?? 0);
+      const url = `/api/courses/${id}/assignments/${assignmentId}/quiz`;
+      const sync: QuizSync = quizSync({
+        revision: data.attempt.draftRevision ?? 0,
+        answers: data.answers ?? {},
+        send: async (action, body) => {
+          const reply = await fetch(`${url}/${action}`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Requested-With": "XMLHttpRequest",
+            },
+            body: JSON.stringify({
+              ...body,
+              attemptNumber: data.attempt.attemptNumber,
+            }),
+            signal: AbortSignal.timeout(10000),
+          });
+          return {
+            ok: reply.ok,
+            status: reply.status,
+            data: await reply.json(),
+          };
+        },
+        onAnswers: (merged) => {
+          if (syncRef.current === sync) setAnswers(merged);
+        },
+        onSaveError: (reason) => {
+          if (syncRef.current === sync) setSaveError(reason);
+        },
+      });
+      syncRef.current = sync;
+      setSaveError(null);
+      setClock((c) => ({
+        seconds: data.attempt.remainingTime ?? 0,
+        reading: c.reading + 1,
+      }));
       setHasActiveAttempt(true);
       setCurrentAttempt(data.attempt);
       setQuestions(data.questions);
@@ -174,85 +210,68 @@ export default function QuizPage({
     }
   }, [id, assignmentId]);
 
-  const sendAnswers = useCallback(
-    (
-      action: "save" | "submit",
-      snapshot: Record<string, number>,
-      expired = false
-    ) => {
-      if (!currentAttempt || finishing.current) return;
-      if (action === "submit") {
-        finishing.current = true;
-        setSubmitting(true);
+  // Submit quiz, on request or when time is up
+  const submitQuiz = useCallback(async () => {
+    const sync = syncRef.current;
+    if (!sync || sync.busy) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const reply = await sync.submit();
+      if (!reply) return;
+      if (reply.ok) {
+        setResult(reply.data as unknown as QuizResult);
+        setCurrentAttempt(null);
+        setHasActiveAttempt(false);
+      } else {
+        setError(
+          (reply.status === 409 && reply.data.error) ||
+            "Could not submit. Please retry."
+        );
       }
-      void enqueue.current(
-        expired ? "expire" : action,
-        async (current, revision, resync) => {
-          try {
-            const post = (draftRevision: number) =>
-              fetch(
-                `/api/courses/${id}/assignments/${assignmentId}/quiz/${action}`,
-                {
-                  method: "POST",
-                  headers: {
-                    "Content-Type": "application/json",
-                    "X-Requested-With": "XMLHttpRequest",
-                  },
-                  body: JSON.stringify({
-                    draftRevision,
-                    answers: snapshot,
-                    attemptNumber: currentAttempt.attemptNumber,
-                  }),
-                  signal: AbortSignal.timeout(10000),
-                }
-              );
+    } catch {
+      setError("Could not submit. Please retry.");
+    } finally {
+      setSubmitting(false);
+    }
+  }, []);
 
-            let res = await post(revision);
-            let data = await res.json();
-            if (action === "save" && res.status === 409) {
-              const retry = resync(data.draftRevision);
-              if (retry !== undefined) {
-                res = await post(retry);
-                data = await res.json();
-              }
-            }
-            if (!res.ok) throw new Error(data.error || "Request failed");
-            if (!current()) return;
-            setError(null);
-            if (action === "submit") {
-              setResult(data);
-              setCurrentAttempt(null);
-              setHasActiveAttempt(false);
-            }
-          } catch {
-            if (!current()) return;
-            setError(
-              action === "save"
-                ? "Answers not saved. Check your connection."
-                : "Could not submit. Please retry."
-            );
-          } finally {
-            if (action === "submit") {
-              finishing.current = false;
-              setSubmitting(false);
-            }
-          }
+  // Try unsaved answers again once the connection returns
+  useEffect(() => {
+    const retry = () => void syncRef.current?.retry();
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, []);
+
+  // A sleeping device can pause the countdown: ask the server on return
+  const timedAttempt =
+    currentAttempt?.remainingTime != null ? currentAttempt.attemptNumber : null;
+  useEffect(() => {
+    if (timedAttempt === null) return;
+    const resync = async () => {
+      if (document.visibilityState !== "visible") return;
+      const sync = syncRef.current;
+      try {
+        const res = await fetch(
+          `/api/courses/${id}/assignments/${assignmentId}/quiz`
+        );
+        if (!res.ok) return;
+        const data = await res.json();
+        if (syncRef.current !== sync) return;
+        const running =
+          data.hasActiveAttempt &&
+          data.attempts?.at(-1)?.attemptNumber === timedAttempt;
+        const seconds = running ? data.remainingTime : 0;
+        if (typeof seconds === "number") {
+          setClock((c) => ({ seconds, reading: c.reading + 1 }));
         }
-      );
-    },
-    [id, assignmentId, currentAttempt]
-  );
-
-  // Submit quiz
-  const submitQuiz = useCallback(
-    () => sendAnswers("submit", answers),
-    [sendAnswers, answers]
-  );
-
-  // Handle time up
-  const handleTimeUp = useCallback(() => {
-    sendAnswers("submit", answers, true);
-  }, [sendAnswers, answers]);
+      } catch {
+        // Offline: keep counting down from the last reading
+      }
+    };
+    document.addEventListener("visibilitychange", resync);
+    return () => document.removeEventListener("visibilitychange", resync);
+  }, [timedAttempt, id, assignmentId]);
 
   // Handle retake
   const handleRetake = () => {
@@ -339,9 +358,9 @@ export default function QuizPage({
         {/* Timer */}
         {currentAttempt.remainingTime !== null && (
           <QuizTimer
-            key={currentAttempt.attemptNumber}
-            initialSeconds={currentAttempt.remainingTime}
-            onTimeUp={handleTimeUp}
+            key={clock.reading}
+            initialSeconds={clock.seconds}
+            onTimeUp={submitQuiz}
           />
         )}
 
@@ -351,6 +370,15 @@ export default function QuizPage({
             className="mb-4 rounded-lg bg-red-50 dark:bg-red-900/20 px-4 py-3 text-sm text-red-700 dark:text-red-300"
           >
             {error}
+          </p>
+        )}
+
+        {saveError && (
+          <p
+            role="alert"
+            className="mb-4 rounded-lg bg-amber-50 dark:bg-amber-900/20 px-4 py-3 text-sm text-amber-800 dark:text-amber-200"
+          >
+            Answers not saved. {saveError}
           </p>
         )}
 
@@ -385,11 +413,14 @@ export default function QuizPage({
               points={question.points}
               selectedAnswer={answers[question.id] ?? null}
               onAnswerSelect={(answerIndex) => {
+                const sync = syncRef.current;
                 // A pick made during submission would never be saved
-                if (finishing.current) return;
-                const next = { ...answers, [question.id]: answerIndex };
-                setAnswers(next);
-                sendAnswers("save", next);
+                if (!sync || sync.busy) return;
+                setAnswers((current) => ({
+                  ...current,
+                  [question.id]: answerIndex,
+                }));
+                void sync.pick(question.id, answerIndex);
               }}
             />
           ))}

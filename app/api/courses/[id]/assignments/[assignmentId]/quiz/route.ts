@@ -5,11 +5,11 @@ import { authenticate } from "@/lib/auth";
 import { getCoursePermissions, canReadCourseAssignments } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import {
-  assignmentScore,
+  attemptScore,
+  bestScaledScore,
   finalizeExpiredQuiz,
+  getRemainingTime,
   isAttemptValid,
-  quizBestScore,
-  quizQuestionPoints,
 } from "@/lib/utils/quizGrader";
 import { captureException } from "@/lib/logger";
 
@@ -84,12 +84,13 @@ export async function GET(
       submission = await finalizeExpiredQuiz(submission, assignment);
     }
 
-    const total = quizQuestionPoints(assignment);
-    const bestScore = submission ? quizBestScore(submission) : undefined;
+    const bestScore = submission
+      ? bestScaledScore(submission, assignment)
+      : undefined;
     const attempts =
       submission?.quizAttempts?.map((attempt) => ({
         attemptNumber: attempt.attemptNumber,
-        score: assignmentScore(attempt.score, total, assignment.points),
+        score: attemptScore(attempt, assignment),
         startedAt: attempt.startedAt,
         completedAt: attempt.completedAt,
       })) || [];
@@ -117,10 +118,15 @@ export async function GET(
         showCorrectAnswers: assignment.quizSettings?.showCorrectAnswers,
       },
       attempts,
-      bestScore:
-        bestScore == null
-          ? null
-          : assignmentScore(bestScore, total, assignment.points),
+      bestScore: bestScore ?? null,
+      // Lets an open quiz page correct its countdown
+      remainingTime:
+        hasActiveAttempt && !activeAttemptExpired
+          ? getRemainingTime(
+              lastAttempt.startedAt,
+              assignment.quizSettings?.timeLimit
+            )
+          : null,
       hasActiveAttempt: hasActiveAttempt && !activeAttemptExpired,
       activeAttemptExpired,
     });

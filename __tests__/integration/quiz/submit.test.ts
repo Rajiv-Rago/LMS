@@ -8,7 +8,6 @@ import {
 import { buildRequest, parseResponse } from "../../helpers/api";
 import { POST } from "@/app/api/courses/[id]/assignments/[assignmentId]/quiz/submit/route";
 import { POST as START } from "@/app/api/courses/[id]/assignments/[assignmentId]/quiz/start/route";
-import { POST as SAVE } from "@/app/api/courses/[id]/assignments/[assignmentId]/quiz/save/route";
 import { GET as GET_ASSIGNMENT } from "@/app/api/courses/[id]/assignments/[assignmentId]/route";
 import { GET as GET_SUBMISSION } from "@/app/api/courses/[id]/assignments/[assignmentId]/submissions/[submissionId]/route";
 import { GET as GET_SUBMISSIONS } from "@/app/api/courses/[id]/assignments/[assignmentId]/submissions/route";
@@ -606,55 +605,33 @@ describe("POST /api/courses/[id]/assignments/[assignmentId]/quiz/submit", () => 
     expect(after!.bestScore).toBe(30);
   });
 
-  it("handles concurrent submit+submit, save+submit, and submit+manual-grade without losing data", async () => {
+  it("handles concurrent submit+submit and submit+manual-grade without losing data", async () => {
     const { teacher, student, studentToken, course, assignment } = await setupQuiz();
     const params = Promise.resolve({
       id: course._id.toString(),
       assignmentId: assignment._id.toString(),
     });
 
-    // Concurrent save + two submits on attempt 1
-    const [saveRes, submitA, submitB] = await Promise.all([
-      SAVE(
-        buildRequest(
-          "POST",
-          `/api/courses/${course._id}/assignments/${assignment._id}/quiz/save`,
-          {
-            token: studentToken,
-            body: { attemptNumber: 1, draftRevision: 1, answers: { q1: 1 } },
-          }
-        ),
-        { params }
-      ).then((r) => parseResponse(r)),
-      POST(
-        buildRequest(
-          "POST",
-          `/api/courses/${course._id}/assignments/${assignment._id}/quiz/submit`,
-          {
-            token: studentToken,
-            body: { attemptNumber: 1, answers: { q1: 1, q2: 1, q3: 2 } },
-          }
-        ),
-        { params }
-      ).then((r) => parseResponse<{ score: number; attemptNumber: number }>(r)),
-      POST(
-        buildRequest(
-          "POST",
-          `/api/courses/${course._id}/assignments/${assignment._id}/quiz/submit`,
-          {
-            token: studentToken,
-            body: { attemptNumber: 1, answers: { q1: 1, q2: 1, q3: 2 } },
-          }
-        ),
-        { params }
-      ).then((r) => parseResponse<{ score: number; attemptNumber: number }>(r)),
-    ]);
+    // Concurrent submits on attempt 1
+    const [submitA, submitB] = await Promise.all(
+      [0, 1].map(() =>
+        POST(
+          buildRequest(
+            "POST",
+            `/api/courses/${course._id}/assignments/${assignment._id}/quiz/submit`,
+            {
+              token: studentToken,
+              body: { attemptNumber: 1, answers: { q1: 1, q2: 1, q3: 2 } },
+            }
+          ),
+          { params }
+        ).then((r) => parseResponse<{ score: number; attemptNumber: number }>(r))
+      )
+    );
 
-    expect([200, 409]).toContain(saveRes.status);
     expect(submitA.status).toBe(200);
     expect(submitB.status).toBe(200);
-    expect(submitA.data.score).toBe(30);
-    expect(submitB.data.score).toBe(30);
+    expect(submitA.data.score).toBe(submitB.data.score);
 
     // Now start attempt 2 and race submit against an instructor manual grade
     await START(

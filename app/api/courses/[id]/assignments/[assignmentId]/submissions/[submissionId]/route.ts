@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { dbConnect } from "@/lib/db";
-import { Course, Submission } from "@/lib/models";
+import { Course, Assignment, Submission } from "@/lib/models";
 import { authenticate, requireCsrf } from "@/lib/auth";
-import { getCoursePermissions } from "@/lib/auth/coursePermissions";
+import { getCoursePermissions, canReadCourseAssignments } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
+import { sanitizeSubmissionForViewer } from "@/lib/utils/quizGrader";
 import { captureException } from "@/lib/logger";
 import { sendNotification } from "@/lib/notifications";
 
@@ -42,9 +43,26 @@ export async function GET(
 
     const perms = await getCoursePermissions(course, user);
 
+    if (!canReadCourseAssignments(perms)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    const assignment = await Assignment.findOne({
+      _id: assignmentId,
+      course: id,
+    });
+
+    if (!assignment || (!assignment.isPublished && !perms.canEdit)) {
+      return NextResponse.json(
+        { error: "Assignment not found" },
+        { status: 404 }
+      );
+    }
+
     const submission = await Submission.findOne({
       _id: submissionId,
       assignment: assignmentId,
+      ...(perms.canEdit ? {} : { student: user.userId }),
     })
       .populate("student", "name email")
       .populate("assignment", "title points dueDate")
@@ -57,14 +75,12 @@ export async function GET(
       );
     }
 
-    const isSubmissionOwner = submission.student._id.toString() === user.userId;
-
-    if (!perms.canEdit && !isSubmissionOwner) {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-    }
+    // student is null when that account has been deleted
+    const isSubmissionOwner =
+      submission.student?._id.toString() === user.userId;
 
     return NextResponse.json({
-      submission,
+      submission: sanitizeSubmissionForViewer(submission, assignment, perms.canEdit),
       permissions: {
         canGrade: perms.canEdit,
         canEdit: isSubmissionOwner && submission.status !== "graded",
@@ -123,6 +139,18 @@ export async function PATCH(
 
     if (!perms.canEdit) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    const assignmentExists = await Assignment.exists({
+      _id: assignmentId,
+      course: id,
+    });
+
+    if (!assignmentExists) {
+      return NextResponse.json(
+        { error: "Assignment not found" },
+        { status: 404 }
+      );
     }
 
     const submission = await Submission.findOne({

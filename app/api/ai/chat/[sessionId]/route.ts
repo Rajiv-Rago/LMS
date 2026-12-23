@@ -36,8 +36,22 @@ export async function GET(
       );
     }
 
-    const course = await Course.findById(session.course._id);
-    if (!course || !(await getCoursePermissions(course, user)).canView) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    const courseId =
+      session.course &&
+      typeof session.course === "object" &&
+      "_id" in session.course
+        ? session.course._id
+        : session.course;
+    const course = courseId ? await Course.findById(courseId) : null;
+    if (!course) {
+      return NextResponse.json(
+        { error: "Chat session not found" },
+        { status: 404 }
+      );
+    }
+    if (!(await getCoursePermissions(course, user)).canView) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
     return NextResponse.json({ session });
   } catch (error) {
     captureException(error, { operation: "Get chat session error" });

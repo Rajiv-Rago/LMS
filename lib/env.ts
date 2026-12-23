@@ -1,9 +1,26 @@
 import { z } from "zod";
 
+const AUTH_SECRET_GENERATE_HINT =
+  'Generate a real secret with: node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'hex\'))"';
+
+const DISALLOWED_AUTH_SECRETS = new Set([
+  "replace-with-32-byte-random-hex-string",
+  "build-only-placeholder-secret-32chars",
+]);
+
 const envSchema = z.object({
   // Required
   MONGODB_URI: z.string().min(1, "MONGODB_URI is required"),
-  AUTH_SECRET: z.string().min(32, "AUTH_SECRET must be at least 32 characters"),
+  AUTH_SECRET: z
+    .string({
+      error: `AUTH_SECRET is required and must be at least 32 characters. ${AUTH_SECRET_GENERATE_HINT}`,
+    })
+    .refine((value) => value.trim().length >= 32, {
+      message: `AUTH_SECRET must be at least 32 characters. ${AUTH_SECRET_GENERATE_HINT}`,
+    })
+    .refine((value) => !DISALLOWED_AUTH_SECRETS.has(value.trim().toLowerCase()), {
+      message: `AUTH_SECRET must not use a known placeholder or example value. ${AUTH_SECRET_GENERATE_HINT}`,
+    }),
   AUTH_GOOGLE_ID: z.string().optional(),
   AUTH_GOOGLE_SECRET: z.string().optional(),
   AUTH_GITHUB_ID: z.string().optional(),
@@ -69,8 +86,8 @@ const envSchema = z.object({
   MONGODB_URI_TEST: z.string().optional(),
 });
 
-function validateEnv() {
-  const result = envSchema.safeParse(process.env);
+export function validateEnv(source: NodeJS.ProcessEnv = process.env) {
+  const result = envSchema.safeParse(source);
 
   if (!result.success) {
     const formatted = result.error.issues

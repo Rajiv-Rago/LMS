@@ -28,7 +28,7 @@ const ACCESS_OPTIONS: {
   {
     value: "restricted",
     label: "Restricted",
-    description: "Only people added below can access",
+    description: "Only people added below can view",
     icon: "lock",
   },
   {
@@ -285,7 +285,10 @@ export default function ShareDialog({
 
           {/* Add people section */}
           <div>
-            <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-2">Add people</p>
+            <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Add people</p>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 mb-2">
+              People you share with get view-only access to published course content.
+            </p>
             <form onSubmit={handleShare} className="flex gap-2">
               <input
                 type="email"

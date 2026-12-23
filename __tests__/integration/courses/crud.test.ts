@@ -108,6 +108,22 @@ describe("Courses CRUD", () => {
       expect(data.pagination.total).toBe(2);
     });
 
+    it("leaves deleted courses out of the total", async () => {
+      const { user, token } = await createTestUser({ role: "user" });
+      await createTestCourse(user._id);
+      const { course: deleted } = await createTestCourse(user._id);
+      const Course = (await import("@/lib/models/Course")).default;
+      await Course.updateOne({ _id: deleted._id }, { $set: { deletedAt: new Date() } });
+
+      const { data } = await parseResponse<{
+        courses: unknown[];
+        pagination: { total: number };
+      }>(await GET(buildRequest("GET", "/api/courses", { token })));
+
+      expect(data.courses).toHaveLength(1);
+      expect(data.pagination.total).toBe(1);
+    });
+
     it("returns only published courses for unauthenticated users", async () => {
       const { user } = await createTestUser({ role: "user" });
       await createTestCourse(user._id, {

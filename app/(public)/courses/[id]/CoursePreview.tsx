@@ -27,7 +27,7 @@ interface Course {
   _id: string;
   title: string;
   description: string;
-  instructor: { _id: string; name: string };
+  instructor: { _id: string; name: string } | null;
   enrolledCount: number;
   accessLevel: string;
   owner?: string;
@@ -43,6 +43,7 @@ interface Permissions {
   canEnroll: boolean;
   isEnrolled: boolean;
   isInstructor: boolean;
+  isSharedWith?: boolean;
 }
 
 function DocumentIcon() {
@@ -156,7 +157,7 @@ export default function CoursePreview({ courseId }: { courseId: string }) {
   }
 
   function handleLessonClick(moduleId: string, lessonId: string) {
-    if (permissions?.isEnrolled || permissions?.canEdit) {
+    if (permissions?.isEnrolled || permissions?.canEdit || permissions?.isSharedWith) {
       router.push(`/courses/${courseId}/modules/${moduleId}/lessons/${lessonId}`);
     } else {
       setLockedLesson(lessonId);
@@ -218,9 +219,10 @@ export default function CoursePreview({ courseId }: { courseId: string }) {
   }
 
   const isAICourse = !!(course.aiPreferences || course.syllabusStatus);
+  const creatorName = course.instructor?.name ?? "Deleted user";
   const creatorLabel = isAICourse
-    ? `Created by ${course.instructor.name} with AI`
-    : `Created by ${course.instructor.name}`;
+    ? `Created by ${creatorName} with AI`
+    : `Created by ${creatorName}`;
 
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
@@ -338,7 +340,7 @@ export default function CoursePreview({ courseId }: { courseId: string }) {
               >
                 Continue Learning
               </Link>
-            ) : (
+            ) : permissions?.canEnroll ? (
               <Button
                 variant="primary"
                 className="w-full sm:w-auto lg:w-full py-3"
@@ -347,7 +349,11 @@ export default function CoursePreview({ courseId }: { courseId: string }) {
               >
                 {enrolling ? "Enrolling..." : "Enroll for Free"}
               </Button>
-            )}
+            ) : permissions?.isSharedWith ? (
+              <p className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3 py-2 text-center text-xs font-medium text-zinc-600 dark:text-zinc-400">
+                Shared with you · View only
+              </p>
+            ) : null}
 
             <Button
               variant="secondary"
@@ -370,7 +376,7 @@ export default function CoursePreview({ courseId }: { courseId: string }) {
         </div>
       </div>
 
-      {!permissions?.canEdit && !permissions?.isEnrolled && (
+      {!permissions?.canEdit && permissions?.canEnroll && (
         <div className="lg:hidden fixed bottom-0 left-0 right-0 p-4 bg-white dark:bg-zinc-900 border-t border-zinc-200 dark:border-zinc-800 z-40">
           <Button
             variant="primary"

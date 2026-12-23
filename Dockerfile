@@ -10,7 +10,7 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN MONGODB_URI=mongodb://127.0.0.1:27017/build \
-    AUTH_SECRET=build-only-placeholder-secret-32chars \
+    AUTH_SECRET="$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')" \
     npm run build
 
 # Stage 3: Production

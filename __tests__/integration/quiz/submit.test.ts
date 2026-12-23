@@ -280,4 +280,110 @@ describe("POST /api/courses/[id]/assignments/[assignmentId]/quiz/submit", () => 
     expect(submission!.grade).toBe(30);
     expect(submission!.bestScore).toBe(30);
   });
+
+  it("returns 404 when submitting an unpublished quiz as a non-editor", async () => {
+    const { user: teacher } = await createTestUser({ role: "user" });
+    const { user: student, token: studentToken } = await createTestUser({ role: "user" });
+    const { course } = await createTestCourse(teacher._id, { isPublished: true });
+    await createTestEnrollment(course._id, student._id);
+    const { assignment } = await createTestQuizAssignment(course._id, {
+      isPublished: false,
+    });
+
+    await Submission.create({
+      assignment: assignment._id,
+      student: student._id,
+      status: "draft",
+      quizAttempts: [
+        {
+          attemptNumber: 1,
+          answers: [],
+          score: 0,
+          startedAt: new Date(),
+        },
+      ],
+    });
+
+    const res = await POST(
+      buildRequest("POST", `/api/courses/${course._id}/assignments/${assignment._id}/quiz/submit`, {
+        token: studentToken,
+        body: { answers: { q1: 1 } },
+      }),
+      {
+        params: Promise.resolve({
+          id: course._id.toString(),
+          assignmentId: assignment._id.toString(),
+        }),
+      }
+    );
+    expect((await parseResponse(res)).status).toBe(404);
+  });
+
+  it("returns 404 when submitting a quiz belonging to another course", async () => {
+    const { user: teacher } = await createTestUser({ role: "user" });
+    const { user: student, token: studentToken } = await createTestUser({ role: "user" });
+    const { course: courseA } = await createTestCourse(teacher._id, { isPublished: true });
+    const { course: courseB } = await createTestCourse(teacher._id, { isPublished: true });
+    await createTestEnrollment(courseA._id, student._id);
+    const { assignment: quizB } = await createTestQuizAssignment(courseB._id, {
+      isPublished: true,
+    });
+
+    const res = await POST(
+      buildRequest("POST", `/api/courses/${courseA._id}/assignments/${quizB._id}/quiz/submit`, {
+        token: studentToken,
+        body: { answers: { q1: 1 } },
+      }),
+      {
+        params: Promise.resolve({
+          id: courseA._id.toString(),
+          assignmentId: quizB._id.toString(),
+        }),
+      }
+    );
+    expect((await parseResponse(res)).status).toBe(404);
+  });
+
+  it("returns answers and questions to an enrolled course editor even when showCorrectAnswers is false", async () => {
+    const { user: teacher } = await createTestUser({ role: "user" });
+    const { user: admin, token: adminToken } = await createTestUser({ role: "admin" });
+    const { course } = await createTestCourse(teacher._id, { isPublished: true });
+    await createTestEnrollment(course._id, admin._id);
+    const { assignment } = await createTestQuizAssignment(course._id, {
+      quizSettings: { timeLimit: 30, shuffleQuestions: false, showCorrectAnswers: false },
+    });
+
+    await START(
+      buildRequest("POST", `/api/courses/${course._id}/assignments/${assignment._id}/quiz/start`, {
+        token: adminToken,
+      }),
+      {
+        params: Promise.resolve({
+          id: course._id.toString(),
+          assignmentId: assignment._id.toString(),
+        }),
+      }
+    );
+
+    const res = await POST(
+      buildRequest("POST", `/api/courses/${course._id}/assignments/${assignment._id}/quiz/submit`, {
+        token: adminToken,
+        body: { answers: { q1: 1, q2: 1, q3: 2 } },
+      }),
+      {
+        params: Promise.resolve({
+          id: course._id.toString(),
+          assignmentId: assignment._id.toString(),
+        }),
+      }
+    );
+    const { status, data } = await parseResponse<{
+      answers?: Array<{ isCorrect: boolean }>;
+      questions?: Array<{ correctAnswer: number }>;
+    }>(res);
+
+    expect(status).toBe(200);
+    expect(data.answers).toHaveLength(3);
+    expect(data.questions).toHaveLength(3);
+  });
 });

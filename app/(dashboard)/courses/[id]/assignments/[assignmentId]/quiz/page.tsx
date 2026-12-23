@@ -7,6 +7,11 @@ import { QuestionCard, QuizTimer, QuizResults } from "@/components/quiz";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useQuizTutorVisibility } from "@/components/tutor/FloatingTutor";
 import Button from "@/components/ui/Button";
+import CourseAccessNotice, {
+  type CourseAccessCheckPayload,
+  type CourseAccessState,
+  resolveAccessStateFromCourse,
+} from "@/components/course/CourseAccessNotice";
 
 interface Question {
   id: string;
@@ -85,9 +90,10 @@ export default function QuizPage({
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [hasActiveAttempt, setHasActiveAttempt] = useState(false);
+  const [accessState, setAccessState] = useState<CourseAccessState | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  useQuizTutorVisibility(loading || !!currentAttempt || hasActiveAttempt || (!!error && !quizInfo));
+  useQuizTutorVisibility(loading || !!currentAttempt || hasActiveAttempt || !!accessState || (!!error && !quizInfo));
 
   // Fetch quiz info
   useEffect(() => {
@@ -97,6 +103,14 @@ export default function QuizPage({
           `/api/courses/${id}/assignments/${assignmentId}/quiz`
         );
         if (!res.ok) {
+          if (res.status === 403 || res.status === 401) {
+            const courseRes = await fetch(`/api/courses/${id}`).catch(() => null);
+            const courseData: CourseAccessCheckPayload | null = courseRes?.ok
+              ? await courseRes.json().catch(() => null)
+              : null;
+            setAccessState(resolveAccessStateFromCourse(courseRes, courseData));
+            return;
+          }
           if (res.status === 404) {
             router.push(`/courses/${id}/assignments/${assignmentId}`);
             return;
@@ -214,6 +228,16 @@ export default function QuizPage({
           ))}
         </div>
       </div>
+    );
+  }
+
+  if (accessState) {
+    return (
+      <CourseAccessNotice
+        courseId={id}
+        state={accessState}
+        resourceLabel="this quiz"
+      />
     );
   }
 

@@ -16,7 +16,7 @@ interface Assignment {
 
 interface Submission {
   _id: string;
-  student: { _id: string; name: string; email: string };
+  student: { _id: string; name: string; email: string } | null;
   status: string;
   grade?: number;
   submittedAt?: string;
@@ -144,10 +144,10 @@ export default function SubmissionsPage({
                 <div className="flex items-center justify-between">
                   <div>
                     <p className="font-medium text-zinc-900 dark:text-white">
-                      {submission.student.name}
+                      {submission.student?.name ?? "Deleted user"}
                     </p>
                     <p className="text-sm text-zinc-500 dark:text-zinc-400">
-                      {submission.student.email}
+                      {submission.student?.email}
                     </p>
                   </div>
                   <div className="text-right">
@@ -181,7 +181,7 @@ export default function SubmissionsPage({
           {selectedSubmission && (
             <div className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-800 p-6 h-fit sticky top-6">
               <h2 className="text-lg font-semibold text-zinc-900 dark:text-white mb-4">
-                {selectedSubmission.student.name}&apos;s Submission
+                {selectedSubmission.student?.name ?? "Deleted user"}&apos;s Submission
               </h2>
 
               {/* Submission Content */}

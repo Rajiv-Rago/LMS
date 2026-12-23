@@ -1,10 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { dbConnect, withTransaction } from "@/lib/db";
-import { Course, Assignment, Submission } from "@/lib/models";
+import { Course, Assignment, Submission, Module } from "@/lib/models";
 import { authenticate, requireCsrf } from "@/lib/auth";
-import { getCoursePermissions } from "@/lib/auth/coursePermissions";
+import { getCoursePermissions, canReadCourseAssignments } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
+import {
+  sanitizeSubmissionForViewer,
+  stripQuizQuestionAnswers,
+} from "@/lib/utils/quizGrader";
 import { captureException } from "@/lib/logger";
 
 const quizQuestionSchema = z.object({
@@ -58,6 +62,10 @@ export async function GET(
 
     const user = await authenticate(request);
 
+    if (!user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     await dbConnect();
 
     const course = await Course.findById(id);
@@ -66,29 +74,26 @@ export async function GET(
       return NextResponse.json({ error: "Course not found" }, { status: 404 });
     }
 
+    const perms = await getCoursePermissions(course, user);
+
+    if (!canReadCourseAssignments(perms)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
     const assignment = await Assignment.findOne({
       _id: assignmentId,
       course: id,
-    }).populate("module", "title");
+    }).populate({
+      path: "module",
+      select: "title",
+      match: perms.canEdit ? { course: id } : { course: id, isPublished: true },
+    });
 
-    if (!assignment) {
+    if (!assignment || (!assignment.isPublished && !perms.canEdit)) {
       return NextResponse.json(
         { error: "Assignment not found" },
         { status: 404 }
       );
-    }
-
-    const perms = user ? await getCoursePermissions(course, user) : null;
-
-    if (!assignment.isPublished && (!perms || !perms.canEdit)) {
-      return NextResponse.json(
-        { error: "Assignment not found" },
-        { status: 404 }
-      );
-    }
-
-    if (!perms || !perms.canView) {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     let submission = null;
@@ -102,22 +107,18 @@ export async function GET(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const assignmentData: any = assignment.toObject();
 
-    if (
-      assignment.assignmentType === "quiz" &&
-      !perms.canEdit &&
-      assignment.questions
-    ) {
-      assignmentData.questions = assignment.questions.map((q) => ({
-        id: q.id,
-        question: q.question,
-        options: q.options,
-        points: q.points,
-      }));
+    // Questions can outlive a change of assignment type
+    if (!perms.canEdit && assignment.questions) {
+      assignmentData.questions = stripQuizQuestionAnswers(assignment.questions);
     }
+
+    const submissionData = submission
+      ? sanitizeSubmissionForViewer(submission, assignment, perms.canEdit)
+      : null;
 
     return NextResponse.json({
       assignment: assignmentData,
-      submission,
+      submission: submissionData,
       permissions: {
         canEdit: perms.canEdit,
         canSubmit: perms.isEnrolled && !perms.isInstructor,
@@ -196,6 +197,14 @@ export async function PATCH(
     } = validation.data;
 
     if (moduleId !== undefined) {
+      if (moduleId) {
+        const invalidModuleId = validateObjectId(moduleId, "Module ID");
+        if (invalidModuleId) return invalidModuleId;
+        const targetModule = await Module.exists({ _id: moduleId, course: id });
+        if (!targetModule) {
+          return NextResponse.json({ error: "Module not found" }, { status: 404 });
+        }
+      }
       assignment.module = (moduleId || undefined) as typeof assignment.module;
     }
     if (dueDate) {

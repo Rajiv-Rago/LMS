@@ -8,6 +8,7 @@ import {
   AUTH_SESSION_MAX_AGE_SECONDS,
   revokeAuthSession,
 } from "@/lib/auth/sessionRegistry";
+import { env } from "@/lib/env";
 
 export const authConfig = {
   providers: [
@@ -31,7 +32,7 @@ export const authConfig = {
     }),
   ],
   session: { strategy: "jwt", maxAge: AUTH_SESSION_MAX_AGE_SECONDS },
-  secret: process.env.AUTH_SECRET || process.env.JWT_SECRET,
+  secret: env.AUTH_SECRET,
   callbacks: authCallbacks,
   events: {
     async signOut(message) {

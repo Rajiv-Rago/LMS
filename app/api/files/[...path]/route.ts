@@ -1,38 +1,48 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readFile } from "fs/promises";
+import { readFile, realpath } from "fs/promises";
 import path from "path";
+import mongoose from "mongoose";
+import { dbConnect } from "@/lib/db";
+import { Assignment, Course, Submission } from "@/lib/models";
 import { authenticate } from "@/lib/auth";
+import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import { captureException } from "@/lib/logger";
 
 const DATA_DIR = path.join(process.cwd(), "data", "uploads");
 
 // Only these path prefixes are served — default-deny everything else
 const ALLOWED_PREFIXES = ["submissions"];
+const OBJECT_ID_PATTERN = /^[0-9a-fA-F]{24}$/;
 
-const MIME_TYPES: Record<string, string> = {
-  ".pdf": "application/pdf",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".gif": "image/gif",
-  ".webp": "image/webp",
-  ".bmp": "image/bmp",
-  ".zip": "application/zip",
-  ".txt": "text/plain",
-  ".md": "text/markdown",
-  ".py": "text/x-python",
-  ".js": "text/javascript",
-  ".ts": "text/typescript",
-  ".html": "text/html",
-  ".css": "text/css",
-  ".json": "application/json",
-  ".csv": "text/csv",
-};
+function isSafeFilename(name: string): boolean {
+  return (
+    name.length > 0 &&
+    name !== "." &&
+    name !== ".." &&
+    !name.includes("/") &&
+    !name.includes("\\") &&
+    !name.includes("\0") &&
+    path.basename(name) === name
+  );
+}
 
 function buildContentDisposition(filename: string): string {
-  const ascii = filename.replace(/[^\x20-\x7E]/g, "_");
-  const encoded = encodeURIComponent(filename);
-  return `inline; filename="${ascii}"; filename*=UTF-8''${encoded}`;
+  const cleaned = path
+    .basename(filename.replace(/\\/g, "/"))
+    .replace(/[\r\n\0]/g, "")
+    .trim();
+  const safeName =
+    cleaned && cleaned !== "." && cleaned !== ".." ? cleaned : "download";
+  const ascii = safeName.replace(/[^\x20-\x7E]|["\\]/g, "_");
+  const encoded = encodeURIComponent(safeName).replace(
+    /['()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`
+  );
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
+}
+
+function notFoundResponse(): NextResponse {
+  return NextResponse.json({ error: "File not found" }, { status: 404 });
 }
 
 export async function GET(
@@ -46,38 +56,103 @@ export async function GET(
     }
 
     const segments = await params;
-    const requestedPath = segments.path.join("/");
+    const pathSegments = segments.path;
 
-    // Authorization: only allowed prefixes
-    const prefix = segments.path[0];
+    // Must match /api/files/submissions/<submissionId>/<filename>
+    if (!Array.isArray(pathSegments) || pathSegments.length !== 3) {
+      return notFoundResponse();
+    }
+
+    const [prefix, submissionId, filename] = pathSegments;
     if (!ALLOWED_PREFIXES.includes(prefix)) {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      return notFoundResponse();
+    }
+
+    if (
+      !OBJECT_ID_PATTERN.test(submissionId) ||
+      !mongoose.Types.ObjectId.isValid(submissionId)
+    ) {
+      return notFoundResponse();
+    }
+
+    if (!isSafeFilename(filename)) {
+      return notFoundResponse();
     }
 
     // Path traversal protection
-    const resolved = path.resolve(DATA_DIR, requestedPath);
-    const relative = path.relative(DATA_DIR, resolved);
-    if (relative.startsWith("..") || path.isAbsolute(relative) || relative.includes(`..${path.sep}`)) {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    const submissionDir = path.resolve(DATA_DIR, "submissions", submissionId);
+    const resolved = path.resolve(submissionDir, filename);
+    const relativeToData = path.relative(DATA_DIR, resolved);
+    const relativeToSubmission = path.relative(submissionDir, resolved);
+    if (
+      relativeToData.startsWith("..") ||
+      path.isAbsolute(relativeToData) ||
+      relativeToData.includes(`..${path.sep}`) ||
+      relativeToSubmission.startsWith("..") ||
+      path.isAbsolute(relativeToSubmission) ||
+      relativeToSubmission !== filename
+    ) {
+      return notFoundResponse();
+    }
+
+    await dbConnect();
+
+    const submission = await Submission.findById(submissionId);
+    if (!submission || submission.deletedAt) {
+      return notFoundResponse();
+    }
+
+    const assignment = await Assignment.findById(submission.assignment);
+    if (!assignment || assignment.deletedAt) {
+      return notFoundResponse();
+    }
+
+    const course = await Course.findById(assignment.course);
+    if (!course || course.deletedAt) {
+      return notFoundResponse();
+    }
+
+    const perms = await getCoursePermissions(course, user);
+    const isSubmissionOwner = submission.student.toString() === user.userId;
+
+    if (!isSubmissionOwner && !perms.canEdit) {
+      return notFoundResponse();
+    }
+
+    const recordedFile = submission.files?.find(
+      (f) => f.filename === filename
+    );
+    if (!recordedFile) {
+      return notFoundResponse();
     }
 
     let fileBuffer: Buffer;
     try {
-      fileBuffer = await readFile(resolved);
+      const [realSubmissionDir, realFilePath] = await Promise.all([
+        realpath(submissionDir),
+        realpath(resolved),
+      ]);
+      const realRel = path.relative(realSubmissionDir, realFilePath);
+      if (
+        realRel.startsWith("..") ||
+        path.isAbsolute(realRel) ||
+        realRel !== filename
+      ) {
+        return notFoundResponse();
+      }
+      fileBuffer = await readFile(realFilePath);
     } catch {
-      return NextResponse.json({ error: "File not found" }, { status: 404 });
+      return notFoundResponse();
     }
 
-    const ext = path.extname(resolved).toLowerCase();
-    const contentType = MIME_TYPES[ext] || "application/octet-stream";
-    const filename = path.basename(resolved);
+    const downloadName = recordedFile.originalName || filename;
 
     return new NextResponse(new Uint8Array(fileBuffer), {
       headers: {
-        "Content-Type": contentType,
-        "Content-Disposition": buildContentDisposition(filename),
+        "Content-Type": "application/octet-stream",
+        "Content-Disposition": buildContentDisposition(downloadName),
         "X-Content-Type-Options": "nosniff",
-        "Cache-Control": "private, max-age=3600",
+        "Cache-Control": "private, no-store",
       },
     });
   } catch (error) {

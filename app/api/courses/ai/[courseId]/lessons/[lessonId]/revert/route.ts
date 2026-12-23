@@ -38,7 +38,7 @@ export async function POST(
     }
 
     const perms = await getCoursePermissions(course, user);
-    if (!perms.canEdit && !perms.isSharedWith) {
+    if (!perms.canEdit) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 

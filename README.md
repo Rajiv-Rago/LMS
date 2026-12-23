@@ -50,7 +50,8 @@ npm install
 
 # Configure environment
 cp .env.example .env
-# Edit .env — set MONGODB_URI, AUTH_SECRET, and at least one AI provider key
+# Edit .env — set MONGODB_URI, a generated AUTH_SECRET, and at least one AI provider key
+# Generate AUTH_SECRET: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 
 # Seed demo data (optional)
 npm run seed
@@ -75,7 +76,7 @@ Open [http://localhost:3000](http://localhost:3000) in your browser.
 docker compose up -d --build app
 ```
 
-The app container uses `MONGODB_URI` and `AUTH_SECRET` from `.env` at runtime. Set `MONGODB_URI` to a database the container can reach.
+The app container uses `MONGODB_URI` and `AUTH_SECRET` from `.env` at runtime. Set `MONGODB_URI` to a database the container can reach and set `AUTH_SECRET` to a generated 32-byte random secret (`node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`).
 
 Compose sets `AUTH_TRUST_HOST=true`, as required by Auth.js for Docker deployments. After changing the Compose environment, run `docker compose up -d app` to recreate the container.
 
@@ -86,7 +87,7 @@ See [`.env.example`](.env.example) for all options. Key variables:
 | Variable | Required | Description |
 |----------|----------|-------------|
 | `MONGODB_URI` | Yes | MongoDB connection string |
-| `AUTH_SECRET` | Yes | Auth.js session secret (min 32 chars); signs credentials login, `/api/auth/me`, and OAuth link intents |
+| `AUTH_SECRET` | Yes | Auth.js session secret (min 32 chars, placeholder values rejected); generate with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`; signs credentials login, `/api/auth/me`, and OAuth link intents |
 | `AUTH_GOOGLE_ID` / `AUTH_GOOGLE_SECRET` | No | Google OAuth credentials |
 | `AUTH_GITHUB_ID` / `AUTH_GITHUB_SECRET` | No | GitHub OAuth credentials |
 | `AUTH_FACEBOOK_ID` / `AUTH_FACEBOOK_SECRET` | No | Facebook OAuth credentials |

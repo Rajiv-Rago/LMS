@@ -19,8 +19,9 @@ interface Course {
   _id: string;
   title: string;
   description: string;
-  instructor: { _id: string; name: string; email: string };
-  enrolledStudents: string[];
+  instructor: { _id: string; name: string } | null;
+  enrolledCount?: number;
+  isEnrolled?: boolean;
   isPublished: boolean;
   owner?: string;
 }
@@ -76,12 +77,12 @@ export default function CoursesPage() {
   }, []);
 
   const isOwner = (course: Course) =>
-    user && (course.instructor._id === user.id || course.owner === user.id);
+    user && (course.instructor?._id === user.id || course.owner === user.id);
 
   const filteredCourses = courses
     .filter((course) => {
       if (filter === "created") return isOwner(course);
-      if (filter === "enrolled") return !isOwner(course);
+      if (filter === "enrolled") return course.isEnrolled;
       return true;
     })
     .filter(
@@ -193,8 +194,7 @@ export default function CoursesPage() {
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
           {filteredCourses.map((course) => {
             const owned = isOwner(course);
-            const isEnrolled =
-              user && course.enrolledStudents.includes(user.id);
+            const isEnrolled = course.isEnrolled;
 
             return (
               <div
@@ -248,8 +248,8 @@ export default function CoursesPage() {
                     {course.description}
                   </p>
                   <div className="mt-4 flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
-                    <span>By {course.instructor.name}</span>
-                    <span>{course.enrolledStudents.length} students</span>
+                    <span>By {course.instructor?.name ?? "Deleted user"}</span>
+                    <span>{course.enrolledCount ?? 0} students</span>
                   </div>
                   {isEnrolled && !owned && (
                     <div className="mt-3">

@@ -6,16 +6,46 @@ import { authenticate, requireCsrf } from "@/lib/auth";
 import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import { writeFile, mkdir, unlink } from "fs/promises";
-import { join } from "path";
+import path from "path";
 import { existsSync } from "fs";
 import { randomUUID } from "crypto";
 import { captureException } from "@/lib/logger";
 import { validateFileMagic } from "@/lib/utils/fileMagic";
 
-const UPLOAD_DIR = join(process.cwd(), "data", "uploads", "submissions");
+const UPLOAD_DIR = path.join(process.cwd(), "data", "uploads", "submissions");
+
+function resolveSafeSubmissionFilePath(
+  submissionId: string,
+  filename: string
+): string | null {
+  if (
+    !filename ||
+    filename === "." ||
+    filename === ".." ||
+    filename.includes("/") ||
+    filename.includes("\\") ||
+    filename.includes("\0") ||
+    path.basename(filename) !== filename
+  ) {
+    return null;
+  }
+
+  const submissionDir = path.resolve(UPLOAD_DIR, submissionId);
+  const resolved = path.resolve(submissionDir, filename);
+  const relative = path.relative(submissionDir, resolved);
+  if (
+    relative.startsWith("..") ||
+    path.isAbsolute(relative) ||
+    relative !== filename
+  ) {
+    return null;
+  }
+
+  return resolved;
+}
 
 async function ensureUploadDir(submissionId: string): Promise<string> {
-  const dir = join(UPLOAD_DIR, submissionId);
+  const dir = path.resolve(UPLOAD_DIR, submissionId);
   if (!existsSync(dir)) {
     await mkdir(dir, { recursive: true });
   }
@@ -32,8 +62,8 @@ function validateFile(
   }
 
   if (settings.allowedFileTypes?.length > 0) {
-    const ext = "." + file.name.split(".").pop()?.toLowerCase();
-    if (!settings.allowedFileTypes.includes(ext)) {
+    const ext = path.extname(file.name).toLowerCase();
+    if (!ext || !settings.allowedFileTypes.includes(ext)) {
       return `File type not allowed. Allowed types: ${settings.allowedFileTypes.join(", ")}`;
     }
   }
@@ -61,6 +91,11 @@ export async function POST(
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
+    const requestedStudentId = new URL(request.url).searchParams.get("studentId");
+    if (requestedStudentId && requestedStudentId !== user.userId) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
     await dbConnect();
 
     const course = await Course.findById(id);
@@ -83,15 +118,8 @@ export async function POST(
       assignmentType: "project",
     });
 
-    if (!assignment) {
+    if (!assignment || (!assignment.isPublished && !perms.canEdit)) {
       return NextResponse.json({ error: "Project not found" }, { status: 404 });
-    }
-
-    if (!assignment.isPublished) {
-      return NextResponse.json(
-        { error: "Project not available" },
-        { status: 400 }
-      );
     }
 
     let submission = await Submission.findOne({
@@ -99,29 +127,24 @@ export async function POST(
       student: user.userId,
     });
 
-    if (!submission) {
-      submission = await Submission.create({
-        assignment: assignmentId,
-        student: user.userId,
-        status: "draft",
-        files: [],
-      });
-    }
-
-    if (submission.status === "graded" || submission.status === "returned") {
+    if (
+      submission &&
+      (submission.status === "graded" || submission.status === "returned")
+    ) {
       return NextResponse.json(
         { error: "Cannot modify graded submission" },
         { status: 400 }
       );
     }
 
-    const currentFileCount = submission.files?.length || 0;
+    const currentFileCount = submission?.files?.length || 0;
     const maxFiles = assignment.projectSettings?.maxFiles || 5;
 
     const formData = await request.formData();
-    const files = formData.getAll("files") as File[];
+    const rawFiles = formData.getAll("files");
+    const files = rawFiles.filter((f): f is File => f instanceof File);
 
-    if (files.length === 0) {
+    if (files.length === 0 || files.length !== rawFiles.length) {
       return NextResponse.json(
         { error: "No files provided" },
         { status: 400 }
@@ -147,20 +170,38 @@ export async function POST(
       }
     }
 
-    const uploadDir = await ensureUploadDir(submission._id.toString());
-
-    const uploadedFiles = [];
+    const preparedFiles: Array<{ file: File; buffer: Buffer }> = [];
     for (const file of files) {
-      const fileId = randomUUID();
-      const ext = file.name.split(".").pop() || "";
-      const filename = `${fileId}.${ext}`;
-      const filepath = join(uploadDir, filename);
-
       const bytes = await file.arrayBuffer();
       const buffer = Buffer.from(bytes);
       const magicError = validateFileMagic(buffer, file.name);
       if (magicError) {
         return NextResponse.json({ error: magicError }, { status: 400 });
+      }
+      preparedFiles.push({ file, buffer });
+    }
+
+    if (!submission) {
+      submission = await Submission.create({
+        assignment: assignmentId,
+        student: user.userId,
+        status: "draft",
+        files: [],
+      });
+    }
+
+    const submissionId = submission._id.toString();
+    await ensureUploadDir(submissionId);
+
+    const uploadedFiles = [];
+    for (const { file, buffer } of preparedFiles) {
+      const fileId = randomUUID();
+      const rawExt = path.extname(file.name).slice(1).toLowerCase();
+      const safeExt = /^[a-z0-9]{1,20}$/.test(rawExt) ? rawExt : "";
+      const filename = safeExt ? `${fileId}.${safeExt}` : fileId;
+      const filepath = resolveSafeSubmissionFilePath(submissionId, filename);
+      if (!filepath) {
+        return NextResponse.json({ error: "Invalid filename" }, { status: 400 });
       }
 
       await writeFile(filepath, buffer);
@@ -169,7 +210,7 @@ export async function POST(
         id: fileId,
         filename,
         originalName: file.name,
-        url: `/api/files/submissions/${submission._id}/${filename}`,
+        url: `/api/files/submissions/${submissionId}/${filename}`,
         mimeType: file.type || "application/octet-stream",
         size: file.size,
         uploadedAt: new Date(),
@@ -217,6 +258,11 @@ export async function DELETE(
 
     const url = new URL(request.url);
     const fileId = url.searchParams.get("fileId");
+    const requestedStudentId = url.searchParams.get("studentId");
+
+    if (requestedStudentId && requestedStudentId !== user.userId) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
 
     if (!fileId) {
       return NextResponse.json(
@@ -236,6 +282,18 @@ export async function DELETE(
 
     if (!perms.isEnrolled) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    const assignment = await Assignment.findOne({
+      _id: assignmentId,
+      course: id,
+    });
+
+    if (!assignment || (!assignment.isPublished && !perms.canEdit)) {
+      return NextResponse.json(
+        { error: "Assignment not found" },
+        { status: 404 }
+      );
     }
 
     const submission = await Submission.findOne({
@@ -263,12 +321,20 @@ export async function DELETE(
     }
 
     const file = submission.files![fileIndex];
+    const filepath = resolveSafeSubmissionFilePath(
+      submission._id.toString(),
+      file.filename
+    );
+    if (!filepath) {
+      return NextResponse.json({ error: "File not found" }, { status: 404 });
+    }
 
     try {
-      const filepath = join(UPLOAD_DIR, submission._id.toString(), file.filename);
       await unlink(filepath);
-    } catch {
-      // File might not exist on disk, continue anyway
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw error;
+      }
     }
 
     submission.files!.splice(fileIndex, 1);
@@ -313,14 +379,35 @@ export async function GET(
 
     const perms = await getCoursePermissions(course, user);
 
-    if (!perms.canView) {
+    if (!perms.canEdit && !perms.isEnrolled) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
+    const assignment = await Assignment.findOne({
+      _id: assignmentId,
+      course: id,
+    });
+
+    if (!assignment || (!assignment.isPublished && !perms.canEdit)) {
+      return NextResponse.json(
+        { error: "Assignment not found" },
+        { status: 404 }
+      );
+    }
+
     const url = new URL(request.url);
-    const studentId = perms.canEdit
-      ? url.searchParams.get("studentId") || user.userId
-      : user.userId;
+    const requestedStudentId = url.searchParams.get("studentId");
+
+    if (requestedStudentId && !perms.canEdit && requestedStudentId !== user.userId) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    const studentId = requestedStudentId || user.userId;
+
+    if (requestedStudentId) {
+      const invalidStudentId = validateObjectId(studentId, "Student ID");
+      if (invalidStudentId) return invalidStudentId;
+    }
 
     if (studentId !== user.userId) {
       const isStudentEnrolled = await Enrollment.isEnrolled(id, studentId);

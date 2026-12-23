@@ -6,7 +6,9 @@ import { authenticate, requireCsrf } from "@/lib/auth";
 import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import { captureException } from "@/lib/logger";
+import * as cache from "@/lib/cache";
 import { httpUrl } from "@/lib/validation/commonSchemas";
+import { NON_EDITOR_LESSON_SELECT } from "../../lessonVisibility";
 
 const createLessonSchema = z.object({
   title: z.string().min(1).max(200),
@@ -41,20 +43,34 @@ export async function GET(
       return NextResponse.json({ error: "Course not found" }, { status: 404 });
     }
 
-    const moduleDoc = await Module.findOne({ _id: moduleId, course: id });
+    const perms = await getCoursePermissions(course, user);
+
+    if (!perms.canView) {
+      return NextResponse.json({ error: "Course not found" }, { status: 404 });
+    }
+
+    const moduleQuery: Record<string, unknown> = { _id: moduleId, course: id };
+    if (!perms.canEdit) {
+      moduleQuery.isPublished = true;
+    }
+
+    const moduleDoc = await Module.findOne(moduleQuery);
 
     if (!moduleDoc) {
       return NextResponse.json({ error: "Module not found" }, { status: 404 });
     }
 
-    const perms = user ? await getCoursePermissions(course, user) : null;
-
     const lessonQuery: Record<string, unknown> = { module: moduleId };
-    if (!perms?.canEdit) {
+    if (!perms.canEdit) {
       lessonQuery.isPublished = true;
     }
 
-    const lessons = await Lesson.find(lessonQuery).sort({ order: 1 });
+    const lessonsQuery = Lesson.find(lessonQuery).sort({ order: 1 });
+    if (!perms.canEdit) {
+      lessonsQuery.select(NON_EDITOR_LESSON_SELECT);
+    }
+
+    const lessons = await lessonsQuery;
 
     return NextResponse.json({ lessons });
   } catch (error) {
@@ -127,6 +143,9 @@ export async function POST(
 
     moduleDoc.lessons.push(lesson._id);
     await moduleDoc.save();
+
+    cache.invalidatePrefix("courses:published");
+    cache.invalidatePrefix("catalog:published");
 
     return NextResponse.json({ lesson }, { status: 201 });
   } catch (error) {

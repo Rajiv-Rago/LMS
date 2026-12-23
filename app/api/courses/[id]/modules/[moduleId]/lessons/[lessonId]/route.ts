@@ -6,8 +6,10 @@ import { authenticate, requireCsrf } from "@/lib/auth";
 import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import { captureException } from "@/lib/logger";
+import * as cache from "@/lib/cache";
 import { httpUrl } from "@/lib/validation/commonSchemas";
 import { isLessonGenerationActive } from "@/lib/utils/lessonGeneration";
+import { stripEditorOnlyLessonFields } from "../../../lessonVisibility";
 
 const youtubeMetadataSchema = z
   .object({
@@ -58,6 +60,23 @@ export async function GET(
       return NextResponse.json({ error: "Course not found" }, { status: 404 });
     }
 
+    const perms = await getCoursePermissions(course, user);
+
+    if (!perms.canView) {
+      return NextResponse.json({ error: "Course not found" }, { status: 404 });
+    }
+
+    const moduleQuery: Record<string, unknown> = { _id: moduleId, course: id };
+    if (!perms.canEdit) {
+      moduleQuery.isPublished = true;
+    }
+
+    const moduleDoc = await Module.findOne(moduleQuery);
+
+    if (!moduleDoc) {
+      return NextResponse.json({ error: "Module not found" }, { status: 404 });
+    }
+
     const lesson = await Lesson.findOne({
       _id: lessonId,
       module: moduleId,
@@ -67,23 +86,26 @@ export async function GET(
       return NextResponse.json({ error: "Lesson not found" }, { status: 404 });
     }
 
-    const perms = user ? await getCoursePermissions(course, user) : null;
-
-    if (!lesson.isPublished && (!perms || !perms.canEdit)) {
+    if (!lesson.isPublished && !perms.canEdit) {
       return NextResponse.json({ error: "Lesson not found" }, { status: 404 });
     }
 
-    return NextResponse.json({
-      lesson: {
-        ...lesson.toObject(),
-        generationStatus: lesson.generationStatus === "generating" && !isLessonGenerationActive(lesson)
+    const lessonPayload: Record<string, unknown> = {
+      ...lesson.toObject(),
+      generationStatus:
+        lesson.generationStatus === "generating" && !isLessonGenerationActive(lesson)
           ? "failed"
           : lesson.generationStatus,
-      },
+    };
+
+    return NextResponse.json({
+      lesson: perms.canEdit
+        ? lessonPayload
+        : stripEditorOnlyLessonFields(lessonPayload),
       isOwnedCourse: !!course.owner,
       permissions: {
-        canEdit: perms?.canEdit || false,
-        isSharedWith: perms?.isSharedWith || false,
+        canEdit: perms.canEdit,
+        isSharedWith: perms.isSharedWith,
       },
     });
   } catch (error) {
@@ -141,6 +163,12 @@ export async function PATCH(
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
+    const moduleDoc = await Module.findOne({ _id: moduleId, course: id });
+
+    if (!moduleDoc) {
+      return NextResponse.json({ error: "Module not found" }, { status: 404 });
+    }
+
     const lesson = await Lesson.findOne({ _id: lessonId, module: moduleId });
 
     if (!lesson) {
@@ -194,6 +222,9 @@ export async function PATCH(
     }
 
     await lesson.save();
+
+    cache.invalidatePrefix("courses:published");
+    cache.invalidatePrefix("catalog:published");
 
     return NextResponse.json({ lesson });
   } catch (error) {
@@ -259,6 +290,9 @@ export async function DELETE(
     await moduleDoc.save();
 
     await lesson.deleteOne();
+
+    cache.invalidatePrefix("courses:published");
+    cache.invalidatePrefix("catalog:published");
 
     return NextResponse.json({ message: "Lesson deleted successfully" });
   } catch (error) {

@@ -98,6 +98,7 @@ export default function FileUploader({
         xhr.onerror = () => reject(new Error("Network error"));
 
         xhr.open("POST", `/api/courses/${courseId}/assignments/${assignmentId}/files`);
+        xhr.setRequestHeader("X-Requested-With", "XMLHttpRequest");
         xhr.send(formData);
       });
 

@@ -4,9 +4,10 @@ import {
   isAttemptValid,
   getRemainingTime,
   shuffleArray,
+  stripQuizQuestionAnswers,
+  sanitizeSubmissionForViewer,
 } from "./quizGrader";
-import type { IQuizQuestion } from "@/lib/models";
-import type { IQuizAttempt } from "@/lib/models";
+import type { IQuizQuestion, IQuizAttempt } from "@/lib/models";
 
 function makeQuestion(overrides: Partial<IQuizQuestion> = {}): IQuizQuestion {
   return {
@@ -209,6 +210,166 @@ describe("quizGrader", () => {
 
     it("handles single element array", () => {
       expect(shuffleArray([42])).toEqual([42]);
+    });
+  });
+
+  describe("stripQuizQuestionAnswers", () => {
+    it("removes correctAnswer and explanation while preserving student-visible fields", () => {
+      const questions = [
+        makeQuestion({
+          id: "q1",
+          question: "Capital of France?",
+          options: ["London", "Paris", "Berlin"],
+          correctAnswer: 1,
+          explanation: "Paris is the capital of France.",
+          points: 5,
+        }),
+      ];
+
+      const stripped = stripQuizQuestionAnswers(questions);
+
+      expect(stripped).toEqual([
+        {
+          id: "q1",
+          question: "Capital of France?",
+          options: ["London", "Paris", "Berlin"],
+          points: 5,
+        },
+      ]);
+      expect(stripped[0]).not.toHaveProperty("correctAnswer");
+      expect(stripped[0]).not.toHaveProperty("explanation");
+    });
+  });
+
+  describe("sanitizeSubmissionForViewer", () => {
+    const startedAt = new Date("2026-01-01T00:00:00Z");
+    const completedAt = new Date("2026-01-01T00:05:00Z");
+
+    function makeSubmission() {
+      const raw = {
+        _id: "sub1",
+        status: "graded",
+        grade: 10,
+        bestScore: 10,
+        quizAttempts: [
+          {
+            attemptNumber: 1,
+            score: 10,
+            startedAt,
+            completedAt,
+            answers: [
+              {
+                questionId: "q1",
+                selectedAnswer: 1,
+                isCorrect: true,
+                pointsEarned: 10,
+              },
+            ],
+          },
+        ] as IQuizAttempt[],
+        toObject() {
+          return {
+            _id: this._id,
+            status: this.status,
+            grade: this.grade,
+            bestScore: this.bestScore,
+            quizAttempts: this.quizAttempts.map((a) => ({ ...a })),
+          };
+        },
+      };
+      return raw;
+    }
+
+    it("strips per-question answers for non-editors when showCorrectAnswers is false", () => {
+      const submission = makeSubmission();
+      const result = sanitizeSubmissionForViewer(
+        submission,
+        {
+          assignmentType: "quiz",
+          isPublished: true,
+          quizSettings: { shuffleQuestions: false, showCorrectAnswers: false },
+        },
+        false
+      ) as Record<string, unknown>;
+
+      const attempts = result.quizAttempts as Record<string, unknown>[];
+      expect(attempts).toHaveLength(1);
+      expect(attempts[0]).toEqual({
+        attemptNumber: 1,
+        score: 10,
+        startedAt,
+        completedAt,
+      });
+      expect(attempts[0]).not.toHaveProperty("answers");
+    });
+
+    it("keeps full attempts for editors even when showCorrectAnswers is false", () => {
+      const submission = makeSubmission();
+      const result = sanitizeSubmissionForViewer(
+        submission,
+        {
+          assignmentType: "quiz",
+          isPublished: true,
+          quizSettings: { shuffleQuestions: false, showCorrectAnswers: false },
+        },
+        true
+      );
+
+      expect(result).toBe(submission);
+      expect((result as typeof submission).quizAttempts[0].answers).toHaveLength(1);
+    });
+
+    it("keeps full attempts for non-editors when showCorrectAnswers is true on published quiz", () => {
+      const submission = makeSubmission();
+      const result = sanitizeSubmissionForViewer(
+        submission,
+        {
+          assignmentType: "quiz",
+          isPublished: true,
+          quizSettings: { shuffleQuestions: false, showCorrectAnswers: true },
+        },
+        false
+      );
+
+      expect(result).toBe(submission);
+      expect((result as typeof submission).quizAttempts[0].answers[0].isCorrect).toBe(true);
+    });
+
+    it("strips answers for non-editors when assignment is unpublished or missing", () => {
+      const unpublished = sanitizeSubmissionForViewer(
+        makeSubmission(),
+        {
+          assignmentType: "quiz",
+          isPublished: false,
+          quizSettings: { shuffleQuestions: false, showCorrectAnswers: true },
+        },
+        false
+      ) as { quizAttempts: Record<string, unknown>[] };
+      expect(unpublished.quizAttempts[0]).not.toHaveProperty("answers");
+
+      const missing = sanitizeSubmissionForViewer(
+        makeSubmission(),
+        null,
+        false
+      ) as { quizAttempts: Record<string, unknown>[] };
+      expect(missing.quizAttempts[0]).not.toHaveProperty("answers");
+    });
+
+    it("leaves non-quiz submissions without attempts untouched", () => {
+      const standard = {
+        _id: "sub2",
+        status: "submitted",
+        content: "Essay text",
+        quizAttempts: [] as IQuizAttempt[],
+      };
+
+      const result = sanitizeSubmissionForViewer(
+        standard,
+        { assignmentType: "standard", isPublished: true },
+        false
+      );
+
+      expect(result).toBe(standard);
     });
   });
 });

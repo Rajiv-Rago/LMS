@@ -1,4 +1,4 @@
-import { IQuizQuestion, IQuizAnswer, IQuizAttempt } from "@/lib/models";
+import { IAssignment, ISubmission, IQuizQuestion, IQuizAnswer, IQuizAttempt } from "@/lib/models";
 
 interface GradeQuizResult {
   answers: IQuizAnswer[];
@@ -105,4 +105,86 @@ export function shuffleArray<T>(array: T[]): T[] {
     [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
   }
   return shuffled;
+}
+
+export interface StudentQuizQuestion {
+  id: string;
+  question: string;
+  options: string[];
+  points: number;
+}
+
+/**
+ * Strip answer keys and explanations from quiz questions for non-editors.
+ */
+export function stripQuizQuestionAnswers(
+  questions: IQuizQuestion[]
+): StudentQuizQuestion[] {
+  return questions.map((q) => ({
+    id: q.id,
+    question: q.question,
+    options: q.options,
+    points: q.points,
+  }));
+}
+
+type QuizAssignmentSummary = Pick<
+  IAssignment,
+  "assignmentType" | "quizSettings"
+> & {
+  isPublished?: boolean;
+};
+
+/**
+ * Strip per-question quiz results (answers, isCorrect, pointsEarned) from a
+ * submission for non-editors when showCorrectAnswers is disabled or unavailable.
+ * Editors (canEdit === true) always receive the full submission.
+ */
+export function sanitizeSubmissionForViewer<
+  T extends Pick<ISubmission, "quizAttempts"> & {
+    toObject?: () => Record<string, unknown>;
+  }
+>(
+  submission: T,
+  assignment: QuizAssignmentSummary | null | undefined,
+  canEdit: boolean
+): T | Record<string, unknown> {
+  if (canEdit) {
+    return submission;
+  }
+
+  const hasQuizAttempts = Boolean(submission.quizAttempts?.length);
+  const isQuiz = assignment?.assignmentType === "quiz";
+
+  if (!isQuiz && !hasQuizAttempts) {
+    return submission;
+  }
+
+  const canShowAnswers =
+    isQuiz &&
+    assignment.isPublished !== false &&
+    Boolean(assignment.quizSettings?.showCorrectAnswers);
+
+  if (canShowAnswers) {
+    return submission;
+  }
+
+  const data =
+    typeof submission.toObject === "function"
+      ? submission.toObject()
+      : { ...submission };
+
+  const rawAttempts = data.quizAttempts as IQuizAttempt[] | undefined;
+
+  return {
+    ...data,
+    quizAttempts: rawAttempts?.map((attempt) => ({
+      attemptNumber: attempt.attemptNumber,
+      score: attempt.score,
+      startedAt: attempt.startedAt,
+      ...(attempt.completedAt !== undefined
+        ? { completedAt: attempt.completedAt }
+        : {}),
+    })),
+  };
 }

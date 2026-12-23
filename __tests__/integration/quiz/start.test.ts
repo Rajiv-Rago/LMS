@@ -132,7 +132,7 @@ describe("POST /api/courses/[id]/assignments/[assignmentId]/quiz/start", () => {
     expect(status).toBe(404);
   });
 
-  it("returns 400 for unpublished quiz", async () => {
+  it("returns 404 for unpublished quiz for non-editors", async () => {
     const { user: teacher } = await createTestUser({ role: "user" });
     const { user: student, token: studentToken } = await createTestUser({ role: "user" });
     const { course } = await createTestCourse(teacher._id, { isPublished: true });
@@ -153,7 +153,33 @@ describe("POST /api/courses/[id]/assignments/[assignmentId]/quiz/start", () => {
       }),
     });
     const { status } = await parseResponse(response);
-    expect(status).toBe(400);
+    expect(status).toBe(404);
+  });
+
+  it("returns 404 when quiz belongs to another course", async () => {
+    const { user: teacher } = await createTestUser({ role: "user" });
+    const { user: student, token: studentToken } = await createTestUser({ role: "user" });
+    const { course: courseA } = await createTestCourse(teacher._id, { isPublished: true });
+    const { course: courseB } = await createTestCourse(teacher._id, { isPublished: true });
+    await createTestEnrollment(courseA._id, student._id);
+    const { assignment: quizB } = await createTestQuizAssignment(courseB._id, {
+      isPublished: true,
+    });
+
+    const response = await POST(
+      buildRequest(
+        "POST",
+        `/api/courses/${courseA._id}/assignments/${quizB._id}/quiz/start`,
+        { token: studentToken }
+      ),
+      {
+        params: Promise.resolve({
+          id: courseA._id.toString(),
+          assignmentId: quizB._id.toString(),
+        }),
+      }
+    );
+    expect((await parseResponse(response)).status).toBe(404);
   });
 
   it("returns questions without correctAnswer for enrolled student", async () => {
@@ -184,6 +210,7 @@ describe("POST /api/courses/[id]/assignments/[assignmentId]/quiz/start", () => {
     expect(data.attempt.attemptNumber).toBe(1);
     expect(data.questions).toHaveLength(3);
     expect(data.questions[0]).not.toHaveProperty("correctAnswer");
+    expect(data.questions[0]).not.toHaveProperty("explanation");
     expect(data.totalPoints).toBe(30);
   });
 

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { dbConnect } from "@/lib/db";
-import { Course, AIGeneratedContent } from "@/lib/models";
+import { Course, Lesson, Module, AIGeneratedContent } from "@/lib/models";
 import { authenticate, requireCsrf } from "@/lib/auth";
 import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
@@ -35,11 +35,15 @@ export async function GET(
       .populate("generatedBy", "name")
       .populate("approvedBy", "name");
 
-    if (!content) {
+    if (!content || !content.course) {
       return NextResponse.json({ error: "Content not found" }, { status: 404 });
     }
 
-    const course = await Course.findById(content.course._id);
+    const courseId =
+      typeof content.course === "object" && "_id" in content.course
+        ? content.course._id
+        : content.course;
+    const course = await Course.findById(courseId);
 
     if (!course) {
       return NextResponse.json({ error: "Course not found" }, { status: 404 });
@@ -51,8 +55,43 @@ export async function GET(
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
-    if (content.approvalStatus !== "approved" && !perms.canEdit) {
-      return NextResponse.json({ error: "Content not found" }, { status: 404 });
+    if (!perms.canEdit) {
+      if (content.approvalStatus !== "approved") {
+        return NextResponse.json({ error: "Content not found" }, { status: 404 });
+      }
+
+      const populatedLessonId =
+        typeof content.populated === "function"
+          ? content.populated("lesson")
+          : undefined;
+      const rawLessonId =
+        populatedLessonId ??
+        (content.lesson &&
+        typeof content.lesson === "object" &&
+        "_id" in content.lesson
+          ? content.lesson._id
+          : content.lesson);
+
+      if (rawLessonId) {
+        const lesson = await Lesson.findOne({
+          _id: rawLessonId,
+          isPublished: true,
+        }).select("module");
+
+        if (!lesson) {
+          return NextResponse.json({ error: "Content not found" }, { status: 404 });
+        }
+
+        const courseModule = await Module.findOne({
+          _id: lesson.module,
+          course: course._id,
+          isPublished: true,
+        }).select("_id");
+
+        if (!courseModule) {
+          return NextResponse.json({ error: "Content not found" }, { status: 404 });
+        }
+      }
     }
 
     return NextResponse.json({

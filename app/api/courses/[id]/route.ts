@@ -31,9 +31,7 @@ export async function GET(
 
     await dbConnect();
 
-    const course = await Course.findById(id)
-      .populate("instructor", "name email")
-      .populate("modules", "title description order isPublished lessons");
+    const course = await Course.findById(id);
 
     if (!course) {
       return NextResponse.json({ error: "Course not found" }, { status: 404 });
@@ -45,9 +43,45 @@ export async function GET(
       return NextResponse.json({ error: "Course not found" }, { status: 404 });
     }
 
+    await course.populate("instructor", perms.canEdit ? "name email" : "name");
+
+    if (perms.canEdit) {
+      await course.populate(
+        "modules",
+        "title description order isPublished lessons"
+      );
+    } else {
+      await course.populate({
+        path: "modules",
+        match: { isPublished: true },
+        select: "title description order isPublished lessons",
+        populate: {
+          path: "lessons",
+          model: "Lesson",
+          match: { isPublished: true },
+          select: "_id",
+        },
+      });
+    }
+
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const courseObj: any = course.toObject();
     delete courseObj.enrolledStudents;
+    if (!perms.canEdit) {
+      delete courseObj.sharedWith;
+      delete courseObj.syllabusPrompt;
+      delete courseObj.learnerProfile;
+      if (Array.isArray(courseObj.modules)) {
+        courseObj.modules = courseObj.modules
+          .filter(Boolean)
+          .map((m: { lessons?: Array<{ _id: unknown } | null> }) => ({
+            ...m,
+            lessons: Array.isArray(m.lessons)
+              ? m.lessons.filter(Boolean).map((l) => l!._id)
+              : [],
+          }));
+      }
+    }
 
     const enrolledCount = await Enrollment.getEnrollmentCount(course._id);
     courseObj.enrolledCount = enrolledCount;
@@ -56,9 +90,14 @@ export async function GET(
       course: courseObj,
       permissions: {
         canEdit: perms.canEdit,
-        canEnroll: !perms.isInstructor && !perms.isEnrolled && course.accessLevel !== "restricted",
+        canEnroll:
+          !perms.isInstructor &&
+          !perms.isEnrolled &&
+          course.accessLevel !== "restricted" &&
+          !course.moderationRemovedAt,
         isEnrolled: perms.isEnrolled,
         isInstructor: perms.isInstructor,
+        isSharedWith: perms.isSharedWith,
       },
     });
   } catch (error) {
@@ -137,6 +176,7 @@ export async function PATCH(
 
     cache.invalidate(`course:${id}`);
     cache.invalidatePrefix("courses:published");
+    cache.invalidatePrefix("catalog:published");
 
     return NextResponse.json({ course });
   } catch (error) {
@@ -184,6 +224,7 @@ export async function DELETE(
 
     cache.invalidate(`course:${id}`);
     cache.invalidatePrefix("courses:published");
+    cache.invalidatePrefix("catalog:published");
 
     return NextResponse.json({ message: "Course deleted successfully" });
   } catch (error) {

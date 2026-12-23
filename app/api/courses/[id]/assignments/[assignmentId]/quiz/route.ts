@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { dbConnect } from "@/lib/db";
 import { Course, Assignment, Submission } from "@/lib/models";
 import { authenticate } from "@/lib/auth";
-import { getCoursePermissions } from "@/lib/auth/coursePermissions";
+import { getCoursePermissions, canReadCourseAssignments } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import {
   isAttemptValid,
@@ -46,20 +46,20 @@ export async function GET(
       return NextResponse.json({ error: "Course not found" }, { status: 404 });
     }
 
+    const perms = await getCoursePermissions(course, user);
+
+    if (!canReadCourseAssignments(perms)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
     const assignment = await Assignment.findOne({
       _id: assignmentId,
       course: id,
       assignmentType: "quiz",
     });
 
-    if (!assignment) {
+    if (!assignment || (!assignment.isPublished && !perms.canEdit)) {
       return NextResponse.json({ error: "Quiz not found" }, { status: 404 });
-    }
-
-    const perms = await getCoursePermissions(course, user);
-
-    if (!perms.canView) {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     // For instructors/admins, return full quiz details

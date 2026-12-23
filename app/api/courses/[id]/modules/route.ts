@@ -6,7 +6,9 @@ import { authenticate, requireCsrf } from "@/lib/auth";
 import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import { captureException } from "@/lib/logger";
+import * as cache from "@/lib/cache";
 import { parsePagination, paginationMeta } from "@/lib/utils/pagination";
+import { NON_EDITOR_LESSON_SELECT } from "./lessonVisibility";
 
 const createModuleSchema = z.object({
   title: z.string().min(1).max(200),
@@ -34,14 +36,14 @@ export async function GET(
       return NextResponse.json({ error: "Course not found" }, { status: 404 });
     }
 
-    const perms = user ? await getCoursePermissions(course, user) : null;
+    const perms = await getCoursePermissions(course, user);
 
-    if (!course.isPublished && (!perms || !perms.canView)) {
+    if (!perms.canView) {
       return NextResponse.json({ error: "Course not found" }, { status: 404 });
     }
 
     const moduleQuery: Record<string, unknown> = { course: id };
-    if (!perms?.canEdit) {
+    if (!perms.canEdit) {
       moduleQuery.isPublished = true;
     }
 
@@ -49,7 +51,15 @@ export async function GET(
 
     const [modules, total] = await Promise.all([
       Module.find(moduleQuery)
-        .populate("lessons")
+        .populate(
+          perms.canEdit
+            ? { path: "lessons" }
+            : {
+                path: "lessons",
+                match: { isPublished: true },
+                select: NON_EDITOR_LESSON_SELECT,
+              }
+        )
         .sort({ order: 1 })
         .skip(skip)
         .limit(limit),
@@ -122,6 +132,9 @@ export async function POST(
 
     course.modules.push(newModule._id);
     await course.save();
+
+    cache.invalidatePrefix("courses:published");
+    cache.invalidatePrefix("catalog:published");
 
     return NextResponse.json({ module: newModule }, { status: 201 });
   } catch (error) {

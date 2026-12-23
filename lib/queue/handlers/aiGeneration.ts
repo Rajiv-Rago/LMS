@@ -491,7 +491,7 @@ registerHandler(
 
     const course = await Course.findOne({
       _id: courseId,
-      $or: [{ owner: userId }, { instructor: userId }, { sharedWith: userId }],
+      $or: [{ owner: userId }, { instructor: userId }],
     });
 
     if (!course) throw new Error("Course not found");

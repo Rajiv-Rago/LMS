@@ -3,6 +3,7 @@ import { z } from "zod";
 import { dbConnect } from "@/lib/db";
 import { Course, Report } from "@/lib/models";
 import { requireAuth } from "@/lib/auth/middleware";
+import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import { enforceRateLimit } from "@/lib/rateLimit";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import { logAuditEvent } from "@/lib/auth/auditLog";
@@ -38,6 +39,11 @@ export const POST = requireAuth(async (request, { params }, user) => {
 
     const course = await Course.findById(id);
     if (!course) {
+      return NextResponse.json({ error: "Course not found" }, { status: 404 });
+    }
+
+    const perms = await getCoursePermissions(course, user);
+    if (!perms.canView) {
       return NextResponse.json({ error: "Course not found" }, { status: 404 });
     }
 

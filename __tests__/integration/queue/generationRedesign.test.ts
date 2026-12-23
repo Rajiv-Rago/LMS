@@ -427,18 +427,50 @@ describe("single and bulk generation together", () => {
     return res.status;
   };
 
-  it("charges a lesson once when a bulk request is waiting to run", async () => {
+  it("refuses a single request for an empty lesson that bulk will generate", async () => {
     const { userId, token, courseId, modules } = await setup();
     const lesson = await addLesson(modules[0]._id);
+    const finished = await addLesson(modules[0]._id, {
+      order: 1,
+      content: "Done",
+      generationStatus: "completed",
+    });
 
     expect((await generateModule(token, courseId, modules[0]._id.toString())).status).toBe(202);
     expect(await creditsUsed(userId)).toBe(1);
-    expect(await generateLesson(token, courseId, lesson._id.toString())).toBe(200);
+    expect(await generateLesson(token, courseId, lesson._id.toString())).toBe(409);
     expect(await creditsUsed(userId)).toBe(1);
+    expect((await Lesson.findById(lesson._id))!.generationStatus).toBe(lesson.generationStatus);
 
-    // Replacing the finished lesson was not part of the bulk request
-    expect(await generateLesson(token, courseId, lesson._id.toString())).toBe(200);
+    // Replacing a finished lesson is not part of the bulk request
+    expect(await generateLesson(token, courseId, finished._id.toString())).toBe(200);
     expect(await creditsUsed(userId)).toBe(2);
+  });
+
+  it("releases its claim when bulk reserves the module after the first check", async () => {
+    const { userId, token, courseId, modules } = await setup();
+    const lesson = await addLesson(modules[0]._id);
+    const exists = jest
+      .spyOn(Module, "exists")
+      .mockImplementationOnce((async () => null) as never);
+    await Module.updateOne(
+      { _id: modules[0]._id },
+      {
+        $set: {
+          generationReservationId: "bulk",
+          generationReservationExpiresAt: new Date(Date.now() + 60_000),
+        },
+      }
+    );
+
+    try {
+      expect(await generateLesson(token, courseId, lesson._id.toString())).toBe(409);
+      expect(exists).toHaveBeenCalledTimes(2);
+    } finally {
+      exists.mockRestore();
+    }
+    expect(await creditsUsed(userId)).toBe(0);
+    expect((await Lesson.findById(lesson._id))!.generationStatus).not.toBe("generating");
   });
 
   it("does not charge bulk for a lesson already being generated", async () => {

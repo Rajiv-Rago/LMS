@@ -156,6 +156,23 @@ export async function POST(
       previousLessonsSummary = previousLessonsSummary.slice(-MAX_SUMMARY_LENGTH);
     }
 
+    // Bulk generation writes every empty lesson in a module it has reserved, so
+    // an overlapping single request is refused rather than left unpaid.
+    const isReservedByBulk = () =>
+      Module.exists({
+        _id: courseModule._id,
+        generationReservationId: { $ne: null },
+        generationReservationExpiresAt: { $gt: new Date() },
+      });
+    const reservedByBulkResponse = () =>
+      NextResponse.json(
+        { error: "This lesson is already being generated with the rest of its module" },
+        { status: 409 }
+      );
+    if (isLessonPendingGeneration(lesson) && (await isReservedByBulk())) {
+      return reservedByBulkResponse();
+    }
+
     // Atomic check-and-set to prevent concurrent generation or resource refresh.
     // Do NOT overwrite generationConfig or Undo snapshots until new content is validated and saved,
     // so failed, timed-out or aborted regenerations leave a completed or authored lesson intact.
@@ -217,22 +234,17 @@ export async function POST(
     const subTier = user.role === "admin" ? "admin" as const : user.subscriptionTier;
     let rateLimit;
     try {
-      // A bulk request holding the module has already paid for its empty lessons
-      const paidByBulk =
-        isLessonPendingGeneration(previousLesson) &&
-        (await Module.exists({
-          _id: courseModule._id,
-          generationReservationId: { $ne: null },
-          generationReservationExpiresAt: { $gt: new Date() },
-        }));
-      if (!paidByBulk) {
-        const rateCheck = await enforceAIRateLimit(user.userId, subTier, "credits");
-        if (rateCheck.blocked) {
-          await undoClaim();
-          return rateCheck.response;
-        }
-        rateLimit = rateCheck.result;
+      // Bulk generation may have reserved the module since the first check
+      if (isLessonPendingGeneration(previousLesson) && (await isReservedByBulk())) {
+        await undoClaim();
+        return reservedByBulkResponse();
       }
+      const rateCheck = await enforceAIRateLimit(user.userId, subTier, "credits");
+      if (rateCheck.blocked) {
+        await undoClaim();
+        return rateCheck.response;
+      }
+      rateLimit = rateCheck.result;
     } catch (error) {
       await undoClaim().catch(() => {});
       throw error;
@@ -241,9 +253,7 @@ export async function POST(
     // Nothing has been sent to the provider yet, so a cancelled request is free
     if (request.signal.aborted) {
       await undoClaim().catch(() => {});
-      if (rateLimit) {
-        await refundAIRateLimit(user.userId, subTier, "credits", 1, rateLimit.dateKey);
-      }
+      await refundAIRateLimit(user.userId, subTier, "credits", 1, rateLimit.dateKey);
       return new Response(null, { status: 499 });
     }
 
@@ -469,11 +479,9 @@ export async function POST(
       "Connection": "keep-alive",
       [CORRELATION_HEADER]: correlationId,
     });
-    if (rateLimit) {
-      headers.set("X-RateLimit-Limit", String(rateLimit.limit));
-      headers.set("X-RateLimit-Remaining", String(rateLimit.remaining));
-      headers.set("X-RateLimit-Reset", rateLimit.resetAt);
-    }
+    headers.set("X-RateLimit-Limit", String(rateLimit.limit));
+    headers.set("X-RateLimit-Remaining", String(rateLimit.remaining));
+    headers.set("X-RateLimit-Reset", rateLimit.resetAt);
 
     return new Response(stream, { headers });
   } catch (error) {

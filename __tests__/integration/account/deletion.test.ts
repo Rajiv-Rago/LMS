@@ -99,6 +99,7 @@ describe("DELETE /api/users/me/delete", () => {
         status: "submitted",
         files: [
           {
+            id: "file-1",
             filename: "a.pdf",
             originalName: "a.pdf",
             mimeType: "application/pdf",

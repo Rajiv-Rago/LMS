@@ -261,8 +261,9 @@ export async function GET(request: NextRequest) {
       }
     } else {
       if (user.role === "admin") {
-        const courses = await Course.find({}).select("_id");
-        query.course = { $in: courses.map((c) => c._id) };
+        query.course = {
+          $nin: await Course.distinct("_id", { deletedAt: { $ne: null } }),
+        };
       } else {
         const courses = await Course.find({
           $or: [

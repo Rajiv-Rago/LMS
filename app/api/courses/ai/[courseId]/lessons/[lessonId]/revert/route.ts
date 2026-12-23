@@ -4,6 +4,7 @@ import { dbConnect } from "@/lib/db";
 import { Course, Lesson, Module } from "@/lib/models";
 import { authenticate, requireCsrf } from "@/lib/auth";
 import { getCoursePermissions } from "@/lib/auth/coursePermissions";
+import { stripEditorOnlyLessonFields } from "@/app/api/courses/[id]/modules/lessonVisibility";
 import { captureException } from "@/lib/logger";
 
 export async function POST(
@@ -72,7 +73,11 @@ export async function POST(
 
     await lesson.save();
 
-    return NextResponse.json({ lesson });
+    return NextResponse.json({
+      lesson: perms.canEdit
+        ? lesson
+        : stripEditorOnlyLessonFields({ ...lesson.toObject() }),
+    });
   } catch (error) {
     captureException(error, { operation: "Revert lesson content error" });
     return NextResponse.json(

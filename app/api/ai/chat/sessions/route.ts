@@ -4,6 +4,7 @@ import { AIChatSession, Course } from "@/lib/models";
 import { authenticate, requireCsrf, requireVerifiedEmail } from "@/lib/auth";
 import { captureException } from "@/lib/logger";
 import { getCoursePermissions } from "@/lib/auth/coursePermissions";
+import Enrollment from "@/lib/models/Enrollment";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import { parsePagination, paginationMeta } from "@/lib/utils/pagination";
 
@@ -43,11 +44,24 @@ export async function GET(request: NextRequest) {
         });
       }
 
-      const courses = await Course.find({ _id: { $in: sessionCourseIds } });
+      const [courses, enrolledIds] = await Promise.all([
+        Course.find({ _id: { $in: sessionCourseIds } }),
+        Enrollment.find({
+          student: user.userId,
+          course: { $in: sessionCourseIds },
+        }).distinct("course"),
+      ]);
+      const enrolled = new Set(enrolledIds.map(String));
       const accessChecks = await Promise.all(
         courses.map(async (course) => ({
           courseId: course._id,
-          canView: (await getCoursePermissions(course, user)).canView,
+          canView: (
+            await getCoursePermissions(
+              course,
+              user,
+              enrolled.has(course._id.toString())
+            )
+          ).canView,
         }))
       );
       const viewableCourseIds = accessChecks

@@ -3,7 +3,7 @@
  */
 
 import React from "react";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import CoursesPage from "./page";
 
 jest.mock("next/navigation", () => ({ useRouter: () => ({ push: jest.fn() }) }));
@@ -30,6 +30,15 @@ it("shows enrolment and student count without a student list", async () => {
                   isEnrolled: true,
                   isPublished: true,
                 },
+                {
+                  _id: "other",
+                  title: "Geometry",
+                  description: "Shapes",
+                  instructor: null,
+                  enrolledCount: 0,
+                  isEnrolled: false,
+                  isPublished: true,
+                },
               ],
             },
     } as Response)
@@ -40,4 +49,9 @@ it("shows enrolment and student count without a student list", async () => {
   expect(await screen.findByText("Algebra")).toBeInTheDocument();
   expect(screen.getByText("3 students")).toBeInTheDocument();
   expect(screen.getAllByText("Enrolled")).toHaveLength(2);
+  expect(screen.getByText("By Deleted user")).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Enrolled" }));
+  expect(screen.getByText("Algebra")).toBeInTheDocument();
+  expect(screen.queryByText("Geometry")).not.toBeInTheDocument();
 });

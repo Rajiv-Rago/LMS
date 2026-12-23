@@ -21,7 +21,9 @@ function resolveId(field: unknown): string {
 
 export async function getCoursePermissions(
   course: ICourse,
-  user: JWTPayload | null
+  user: JWTPayload | null,
+  /** Pass when enrolment was already loaded in bulk, to skip a query */
+  knownEnrollment?: boolean
 ): Promise<CoursePermissions> {
   if (!user) {
     const canView =
@@ -43,7 +45,8 @@ export async function getCoursePermissions(
   const isAdmin = user.role === "admin";
   const isSharedWith =
     course.sharedWith?.some((id) => id.toString() === user.userId) ?? false;
-  const isEnrolled = await Enrollment.isEnrolled(course._id, user.userId);
+  const isEnrolled =
+    knownEnrollment ?? (await Enrollment.isEnrolled(course._id, user.userId));
 
   const canEdit = isInstructor || isOwner || isAdmin;
   const isAccessible =

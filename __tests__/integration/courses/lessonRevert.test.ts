@@ -47,6 +47,8 @@ async function createLessonWithPreviousContent(ownerId: string) {
     learningResources: [{ title: "New resource", url: "https://example.com/new", description: "New", type: "tutorial", requiresSignup: false }],
     previousLearningResources: [{ title: "Old resource", url: "https://example.com/old", description: "Old", type: "exercise", requiresSignup: true }],
     order: 0,
+    aiContext: "private instructor note",
+    lessonOutline: "private outline",
     isPublished: true,
     generationStatus: "completed",
   });
@@ -164,6 +166,8 @@ describe("POST /api/courses/ai/[courseId]/lessons/[lessonId]/revert", () => {
 
     expect(status).toBe(200);
     expect(data.lesson.content).toBe("Original content before regeneration");
+    expect(JSON.stringify(data)).not.toContain("private instructor note");
+    expect(JSON.stringify(data)).not.toContain("private outline");
   });
 
   it("returns 403 for enrolled-only user", async () => {

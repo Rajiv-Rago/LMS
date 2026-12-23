@@ -27,7 +27,7 @@ interface Course {
   _id: string;
   title: string;
   description: string;
-  instructor: { _id: string; name: string };
+  instructor: { _id: string; name: string } | null;
   enrolledCount: number;
   accessLevel: string;
   owner?: string;
@@ -218,9 +218,10 @@ export default function CoursePreview({ courseId }: { courseId: string }) {
   }
 
   const isAICourse = !!(course.aiPreferences || course.syllabusStatus);
+  const creatorName = course.instructor?.name ?? "Deleted user";
   const creatorLabel = isAICourse
-    ? `Created by ${course.instructor.name} with AI`
-    : `Created by ${course.instructor.name}`;
+    ? `Created by ${creatorName} with AI`
+    : `Created by ${creatorName}`;
 
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-12">

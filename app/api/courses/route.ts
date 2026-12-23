@@ -98,7 +98,8 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    const total = await Course.countDocuments(query);
+    // The soft-delete hook only covers find queries
+    const total = await Course.countDocuments({ ...query, deletedAt: null });
     const courses = await Course.find(query)
       .populate("instructor", "name email")
       .populate({

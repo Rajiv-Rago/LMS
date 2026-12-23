@@ -10,12 +10,12 @@ jest.mock("@/lib/models", () => ({
     countDocuments: jest.fn(),
   },
   Module: {
-    findByIdAndUpdate: jest.fn(),
+    updateOne: jest.fn(),
   },
 }));
 
 const mockCountDocuments = Lesson.countDocuments as jest.Mock;
-const mockFindByIdAndUpdate = Module.findByIdAndUpdate as jest.Mock;
+const mockUpdateOne = Module.updateOne as jest.Mock;
 
 describe("moduleStatusUpdater", () => {
   const moduleId = "507f1f77bcf86cd799439011";
@@ -59,20 +59,22 @@ describe("moduleStatusUpdater", () => {
     const status = await recalculateModuleStatus(moduleId);
 
     expect(status).toBe("failed");
-    expect(mockFindByIdAndUpdate).toHaveBeenCalledWith(moduleId, {
-      contentStatus: "failed",
-    });
+    expect(mockUpdateOne).toHaveBeenCalledWith(
+      expect.objectContaining({ _id: moduleId }),
+      { $set: { contentStatus: "failed" } }
+    );
   });
 
   it("markModuleCompletedIfReady only marks completed when zero incomplete lessons remain", async () => {
     mockCountDocuments.mockResolvedValueOnce(1);
     expect(await markModuleCompletedIfReady(moduleId)).toBe(false);
-    expect(mockFindByIdAndUpdate).not.toHaveBeenCalled();
+    expect(mockUpdateOne).not.toHaveBeenCalled();
 
     mockCountDocuments.mockResolvedValueOnce(0);
     expect(await markModuleCompletedIfReady(moduleId)).toBe(true);
-    expect(mockFindByIdAndUpdate).toHaveBeenCalledWith(moduleId, {
-      contentStatus: "completed",
-    });
+    expect(mockUpdateOne).toHaveBeenCalledWith(
+      expect.objectContaining({ _id: moduleId }),
+      { $set: { contentStatus: "completed" } }
+    );
   });
 });

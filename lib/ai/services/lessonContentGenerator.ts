@@ -31,6 +31,7 @@ export interface LessonContentRequest {
   feedback?: string;
   previousContent?: string;
   tier?: AITier;
+  signal?: AbortSignal;
 }
 
 export interface GeneratedLessonContent {
@@ -140,13 +141,20 @@ export class LessonContentGeneratorService {
       maxTokens: 4096,
       temperature: 0.7,
       webResearch: true,
+      ...(request.signal ? { signal: request.signal } : {}),
     });
+
+    if (request.signal?.aborted) {
+      throw new Error("Lesson generation timed out");
+    }
 
     const content = this.parseResponse(response.content);
 
     // The model may invent a URL. Save only pages actually read by the research tool.
     content.sources = response.sources ?? [];
-    content.learningResources = await this.findResources(request);
+    content.learningResources = request.signal?.aborted
+      ? []
+      : await this.findResources(request);
 
     return {
       content,
@@ -251,6 +259,7 @@ Please regenerate the lesson content addressing this feedback while maintaining 
         maxTokens: 4096,
         temperature: 0.7,
         webResearch: true,
+        ...(request.signal ? { signal: request.signal } : {}),
       });
 
       const parsed = parseStreamedContent(response.content);
@@ -273,6 +282,7 @@ Please regenerate the lesson content addressing this feedback while maintaining 
       maxTokens: 4096,
       temperature: 0.7,
       webResearch: true,
+      ...(request.signal ? { signal: request.signal } : {}),
     });
 
     let fullText = "";

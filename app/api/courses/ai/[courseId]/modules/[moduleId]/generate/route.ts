@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import mongoose from "mongoose";
 import { dbConnect } from "@/lib/db";
@@ -16,13 +17,15 @@ import {
 import { captureException } from "@/lib/logger";
 import {
   LESSON_GENERATION_LEASE_MS,
+  MODULE_RESERVATION_TTL_MS,
   RESOURCE_REFRESH_LEASE_MS,
-  availableModuleGenerationFilter,
+  availableModuleReservationFilter,
   pendingLessonGenerationFilter,
 } from "@/lib/utils/lessonGeneration";
 import {
-  calculateModuleStatus,
   recalculateModuleStatus,
+  releaseModuleReservation,
+  type ModuleContentStatus,
 } from "@/lib/utils/moduleStatusUpdater";
 
 export async function POST(
@@ -88,7 +91,7 @@ export async function POST(
       return NextResponse.json({ error: "Module not found" }, { status: 404 });
     }
 
-    // Determine which lessons will actually be generated (consistent with the worker)
+    // Determine which lessons will actually be generated (shared bulk rule)
     const now = Date.now();
     const lessonLeaseCutoff = new Date(now - LESSON_GENERATION_LEASE_MS);
     const resourceLeaseCutoff = new Date(now - RESOURCE_REFRESH_LEASE_MS);
@@ -111,7 +114,8 @@ export async function POST(
             },
             {
               contentType: { $nin: ["video", "file"] },
-              generationStatus: { $in: ["skeleton", "failed"] },
+              content: { $not: /\S/ },
+              videoUrl: { $not: /\S/ },
               resourceRefreshStartedAt: { $gt: resourceLeaseCutoff },
             },
           ],
@@ -185,22 +189,26 @@ export async function POST(
       });
     }
 
-    // Atomically reserve the module BEFORE charging credits so two simultaneous
-    // requests cannot both charge before a worker claims the lessons.
-    const reserveTimestamp = new Date();
+    // Atomically reserve the module using a dedicated reservation id and 30-min
+    // expiry BEFORE charging credits so two simultaneous requests cannot double-charge.
+    const reservationId = crypto.randomUUID();
+    const reserveNow = Date.now();
     const previousModule = await Module.findOneAndUpdate(
       {
         _id: moduleId,
         course: courseId,
-        ...availableModuleGenerationFilter(reserveTimestamp.getTime()),
+        ...availableModuleReservationFilter(reserveNow),
       },
       {
         $set: {
+          generationReservationId: reservationId,
+          generationReservationExpiresAt: new Date(
+            reserveNow + MODULE_RESERVATION_TTL_MS
+          ),
           contentStatus: "generating",
-          updatedAt: reserveTimestamp,
         },
       },
-      { new: false, timestamps: false }
+      { new: false }
     );
 
     if (!previousModule) {
@@ -210,39 +218,56 @@ export async function POST(
       );
     }
 
-    const reservationFilter = {
-      _id: moduleId,
-      contentStatus: "generating",
-      updatedAt: reserveTimestamp,
-    };
+    const previousStatus: ModuleContentStatus | undefined =
+      previousModule.contentStatus && previousModule.contentStatus !== "generating"
+        ? previousModule.contentStatus
+        : undefined;
 
-    const releaseReservation = async () => {
-      const restoreStatus =
-        previousModule.contentStatus &&
-        previousModule.contentStatus !== "generating"
-          ? previousModule.contentStatus
-          : await calculateModuleStatus(moduleId);
-      await Module.updateOne(reservationFilter, {
-        $set: { contentStatus: restoreStatus },
-      });
-    };
-
-    let charged = false;
+    // Track reserved, charged, and enqueued separately so every exit path
+    // releases unqueued reservations and refunds unqueued credits exactly once.
     let chargedCredits = 0;
     let chargedDateKey: string | undefined;
+    let enqueued = false;
+    let refunded = false;
     const subTier =
       user.role === "admin" ? ("admin" as const) : user.subscriptionTier;
+
+    const releaseIfNotEnqueued = async () => {
+      if (enqueued) return;
+      await releaseModuleReservation(moduleId, reservationId, previousStatus).catch(
+        (releaseErr) =>
+          captureException(releaseErr, {
+            operation: "Release module reservation",
+            moduleId,
+          })
+      );
+    };
+
+    const refundOnceIfNotEnqueued = async () => {
+      if (enqueued || refunded || chargedCredits <= 0) return;
+      refunded = true;
+      await refundAIRateLimit(
+        user.userId,
+        subTier,
+        "credits",
+        chargedCredits,
+        chargedDateKey
+      ).catch((refundErr) =>
+        captureException(refundErr, {
+          operation: "Refund credits after module enqueue failure",
+        })
+      );
+    };
 
     try {
       // Re-count pending lessons while holding the reservation
       const pendingLessonCount = await Lesson.countDocuments({
         module: moduleId,
-        ...pendingLessonGenerationFilter(reserveTimestamp.getTime()),
+        ...pendingLessonGenerationFilter(Date.now()),
       });
 
       if (pendingLessonCount === 0) {
-        await releaseReservation();
-        await recalculateModuleStatus(moduleId);
+        await releaseModuleReservation(moduleId, reservationId);
         return NextResponse.json({
           message: "All lessons in this module are already completed",
           alreadyCompleted: true,
@@ -250,7 +275,7 @@ export async function POST(
         });
       }
 
-      // Rate limit check — costs 1 credit per lesson that will be generated
+      // Rate limit check — costs 1 credit per pending lesson in the reserved module
       const rateCheck = await enforceAIRateLimit(
         user.userId,
         subTier,
@@ -258,11 +283,10 @@ export async function POST(
         pendingLessonCount
       );
       if (rateCheck.blocked) {
-        await releaseReservation();
+        await releaseIfNotEnqueued();
         return rateCheck.response;
       }
 
-      charged = true;
       chargedCredits = pendingLessonCount;
       chargedDateKey = rateCheck.result.dateKey;
 
@@ -274,30 +298,21 @@ export async function POST(
           tier: reqTier,
           provider: reqProvider,
           model: reqModel,
-          reservationTimestamp: reserveTimestamp.toISOString(),
+          reservationId,
         },
         userId: user.userId,
       });
 
+      // Once enqueueJob returns, nothing may release this reservation or refund these credits.
+      enqueued = true;
+
       const jsonResponse = NextResponse.json({ jobId }, { status: 202 });
       addRateLimitHeaders(jsonResponse, rateCheck.result);
       return jsonResponse;
-    } catch (enqueueOrCheckError) {
-      await releaseReservation().catch(() => {});
-      if (charged && typeof refundAIRateLimit === "function") {
-        await refundAIRateLimit(
-          user.userId,
-          subTier,
-          "credits",
-          chargedCredits,
-          chargedDateKey
-        ).catch((refundErr) =>
-          captureException(refundErr, {
-            operation: "Refund credits after module enqueue failure",
-          })
-        );
-      }
-      throw enqueueOrCheckError;
+    } catch (err) {
+      await releaseIfNotEnqueued();
+      await refundOnceIfNotEnqueued();
+      throw err;
     }
   } catch (error) {
     captureException(error, { operation: "Generate module content error" });

@@ -38,6 +38,7 @@ import { logAIGeneration } from "@/lib/utils/aiGenerationLogger";
 import {
   recalculateModuleStatus,
   markModuleCompletedIfReady,
+  finishModuleReservation,
 } from "@/lib/utils/moduleStatusUpdater";
 import { sendNotification } from "@/lib/notifications";
 import { searchYouTubeVideos, filterAndDedup } from "@youtube-core/youtubeSearch";
@@ -428,7 +429,7 @@ describe("ai.generate-syllabus handler", () => {
       ).rejects.toThrow("DB write failed");
 
       // Partial attempt's course, modules, lessons, and assignments must be removed
-      expect(await Course.findById(jobId)).toBeNull();
+      expect(await Course.countDocuments({})).toBe(1);
       expect(await Course.findById(existingCourse._id)).not.toBeNull();
       expect(await Module.countDocuments({})).toBe(0);
       expect(await Lesson.countDocuments({})).toBe(0);
@@ -446,74 +447,40 @@ describe("ai.generate-syllabus handler", () => {
       jobId,
     });
 
-    expect(retryResult.courseId).toBe(jobId);
     const createdCourses = await Course.find({
       owner: testUserId,
       _id: { $ne: existingCourse._id },
     });
     expect(createdCourses).toHaveLength(1);
+    expect(createdCourses[0]._id.toString()).toBe(retryResult.courseId);
     expect(createdCourses[0].syllabusStatus).toBe("completed");
     expect(await Module.countDocuments({ course: createdCourses[0]._id })).toBe(2);
   });
 
-  it("handles hard-crash leftover course tied to jobId without creating duplicates on retry", async () => {
+  it("ignores records left by a hard crash and returns the committed course on later retries", async () => {
     const jobId = new mongoose.Types.ObjectId().toString();
-
-    // Simulate a hard crash that left an incomplete course + module + lesson in DB
-    const crashedCourse = await Course.create({
-      _id: new mongoose.Types.ObjectId(jobId),
-      title: "Crashed Partial",
-      description: "Incomplete",
-      instructor: testUserId,
-      owner: testUserId,
-      syllabusStatus: "generating",
-      isPublished: true,
-    });
-    const crashedMod = await Module.create({
+    // A crash before the commit point leaves children of a course that never existed.
+    await Module.create({
       title: "Orphan Module",
-      course: crashedCourse._id,
+      course: new mongoose.Types.ObjectId(),
       order: 0,
-      contentStatus: "skeleton",
-      isPublished: true,
     });
-    await Lesson.create({
-      title: "Orphan Lesson",
-      module: crashedMod._id,
-      contentType: "text",
-      content: "",
-      order: 0,
-      generationStatus: "skeleton",
-      isPublished: true,
-    });
-
-    // Retry with the same jobId cleans up the partial records and creates exactly 1 completed course
-    const firstRetry = await syllabusHandler({
+    const input = {
       topic: "TypeScript",
       targetLevel: "beginner",
       estimatedDuration: "4 weeks",
       userId: testUserId,
       jobId,
-    });
+    };
 
-    expect(firstRetry.courseId).toBe(jobId);
-    expect(await Course.countDocuments({ owner: testUserId })).toBe(1);
-    const completedCourse = await Course.findById(jobId);
-    expect(completedCourse?.syllabusStatus).toBe("completed");
-    expect(await Module.countDocuments({ course: jobId })).toBe(2);
-
-    // Simulate a crash AFTER course completed but before job status was saved:
-    // another retry returns the existing completed course without calling AI again
+    const first = await syllabusHandler(input);
     mockGenerateSyllabus.mockClear();
-    const secondRetry = await syllabusHandler({
-      topic: "TypeScript",
-      targetLevel: "beginner",
-      estimatedDuration: "4 weeks",
-      userId: testUserId,
-      jobId,
-    });
-    expect(secondRetry.courseId).toBe(jobId);
+    const second = await syllabusHandler(input);
+
+    expect(second.courseId).toBe(first.courseId);
     expect(mockGenerateSyllabus).not.toHaveBeenCalled();
     expect(await Course.countDocuments({ owner: testUserId })).toBe(1);
+    expect(await Module.countDocuments({ course: first.courseId as string })).toBe(2);
   });
 
   it("bounds derived Module Test assignment titles to 200 characters for long module titles", async () => {
@@ -693,18 +660,8 @@ describe("ai.generate-module-content handler", () => {
     ).rejects.toThrow("AI service is temporarily unavailable");
   });
 
-  it("calls recalculateModuleStatus in finally block", async () => {
-    await moduleContentHandler({
-      courseId,
-      moduleId,
-      userId: testUserId,
-    });
-
-    expect(mockRecalculateModuleStatus).toHaveBeenCalledWith(moduleId);
-  });
-
-  it("calls recalculateModuleStatus even on failure", async () => {
-    mockGenerateLessonContent.mockRejectedValue(new Error("All fail"));
+  it.each(["succeed", "fail"])("ends its reservation when all lessons %s", async (outcome) => {
+    if (outcome === "fail") mockGenerateLessonContent.mockRejectedValue(new Error("All fail"));
 
     await moduleContentHandler({
       courseId,
@@ -712,7 +669,7 @@ describe("ai.generate-module-content handler", () => {
       userId: testUserId,
     });
 
-    expect(mockRecalculateModuleStatus).toHaveBeenCalledWith(moduleId);
+    expect(finishModuleReservation).toHaveBeenCalledWith(moduleId, expect.any(String));
   });
 
   it("sends notification on completion", async () => {
@@ -846,71 +803,30 @@ describe("ai.generate-module-content handler", () => {
     expect(mod?.generationConfig).toEqual({ provider: "anthropic", model: "claude-keep" });
   });
 
-  it("accepts its own module reservationTimestamp and rejects a conflicting active reservation", async () => {
-    const reserveTimestamp = new Date();
+  it("runs only under its own reservation id", async () => {
     await Module.updateOne(
       { _id: moduleId },
-      { $set: { contentStatus: "generating", updatedAt: reserveTimestamp } },
-      { timestamps: false }
-    );
-
-    // Different caller without matching reservationTimestamp is rejected without clobbering status
-    await expect(
-      moduleContentHandler({
-        courseId,
-        moduleId,
-        userId: testUserId,
-      })
-    ).rejects.toThrow("Module is already being generated");
-    expect(mockRecalculateModuleStatus).not.toHaveBeenCalled();
-    expect((await Module.findById(moduleId))?.contentStatus).toBe("generating");
-
-    // Matching reservationTimestamp is accepted
-    const result = await moduleContentHandler({
-      courseId,
-      moduleId,
-      userId: testUserId,
-      reservationTimestamp: reserveTimestamp.toISOString(),
-    });
-    expect(result.failedLessons).toBe(0);
-    expect(mockGenerateLessonContent).toHaveBeenCalledTimes(3);
-  });
-
-  it("restores a previously completed lesson with an expired generating lease to completed with original generationConfig on retry failure", async () => {
-    const lessons = await Lesson.find({ module: moduleId }).sort({ order: 1 });
-    await Lesson.updateOne(
-      { _id: lessons[0]._id },
       {
         $set: {
-          content: "Original saved lesson 1",
-          keyTakeaways: ["Saved KT1"],
-          generationStatus: "generating",
-          generationConfig: { provider: "anthropic", model: "claude-original" },
-          updatedAt: new Date(Date.now() - 240_000),
+          contentStatus: "generating",
+          generationReservationId: "mine",
+          generationReservationExpiresAt: new Date(Date.now() + 60_000),
         },
-      },
-      { timestamps: false }
-    );
-    await Lesson.updateMany(
-      { _id: { $in: [lessons[1]._id, lessons[2]._id] } },
-      { $set: { content: "Done", generationStatus: "completed" } }
+      }
     );
 
-    mockGenerateLessonContent.mockRejectedValueOnce(new Error("Upstream 503"));
+    const other = await moduleContentHandler({ courseId, moduleId, userId: testUserId });
+    expect(other.reservationLost).toBe(true);
+    expect(mockGenerateLessonContent).not.toHaveBeenCalled();
 
-    await moduleContentHandler({
+    const own = await moduleContentHandler({
       courseId,
       moduleId,
       userId: testUserId,
+      reservationId: "mine",
     });
-
-    const reloaded = await Lesson.findById(lessons[0]._id);
-    expect(reloaded?.generationStatus).toBe("completed");
-    expect(reloaded?.content).toBe("Original saved lesson 1");
-    expect(reloaded?.generationConfig).toEqual({
-      provider: "anthropic",
-      model: "claude-original",
-    });
+    expect(own.failedLessons).toBe(0);
+    expect(mockGenerateLessonContent).toHaveBeenCalledTimes(3);
   });
 
   it("leaves authored lessons and video lessons untouched while generating skeleton and empty text lessons", async () => {

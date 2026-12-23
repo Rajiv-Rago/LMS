@@ -42,7 +42,9 @@ describe("lessonGeneration utilities", () => {
 
   it("identifies pending lessons consistently with completion, authored content, video type, and leases", () => {
     const now = Date.now();
-    expect(isLessonPendingGeneration({ generationStatus: "completed", updatedAt: new Date(now) }, now)).toBe(false);
+    expect(isLessonPendingGeneration({ generationStatus: "completed", content: "Saved" }, now)).toBe(false);
+    expect(isLessonPendingGeneration({ generationStatus: "completed", content: "" }, now)).toBe(true);
+    expect(isLessonPendingGeneration({ generationStatus: "skeleton", content: "Edited" }, now)).toBe(false);
     expect(isLessonPendingGeneration({ generationStatus: "skeleton", updatedAt: new Date(now) }, now)).toBe(true);
     expect(isLessonPendingGeneration({ generationStatus: "failed", updatedAt: new Date(now) }, now)).toBe(true);
     expect(isLessonPendingGeneration({ contentType: "text", generationStatus: undefined, content: "" }, now)).toBe(true);

@@ -6,6 +6,7 @@ import { Course, Module, Lesson } from "@/lib/models";
 import { authenticate, requireCsrf } from "@/lib/auth";
 import { recalculateModuleStatus } from "@/lib/utils/moduleStatusUpdater";
 import { captureException } from "@/lib/logger";
+import { applyEffectiveLessonStatus } from "@/lib/utils/lessonGeneration";
 
 const updateModuleSchema = z.object({
   _id: z.string().optional(),
@@ -30,6 +31,15 @@ const updateSyllabusSchema = z.object({
 
 type UpdateSyllabusInput = z.infer<typeof updateSyllabusSchema>;
 type UpdateModuleInput = z.infer<typeof updateModuleSchema>;
+
+function serializeSyllabusCourse(course: { toJSON: () => object }) {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const courseObj = course.toJSON() as any;
+  for (const mod of courseObj.modules ?? []) {
+    applyEffectiveLessonStatus(mod?.lessons);
+  }
+  return courseObj;
+}
 
 export async function GET(
   request: NextRequest,
@@ -66,7 +76,7 @@ export async function GET(
       return NextResponse.json({ error: "Course not found" }, { status: 404 });
     }
 
-    return NextResponse.json({ course });
+    return NextResponse.json({ course: serializeSyllabusCourse(course) });
   } catch (error) {
     captureException(error, { operation: "Get syllabus error" });
     return NextResponse.json(
@@ -317,7 +327,9 @@ export async function PATCH(
       },
     });
 
-    return NextResponse.json({ course: updatedCourse });
+    return NextResponse.json({
+      course: updatedCourse && serializeSyllabusCourse(updatedCourse),
+    });
   } catch (error) {
     captureException(error, { operation: "Update syllabus error" });
     return NextResponse.json(

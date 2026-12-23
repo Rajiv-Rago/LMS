@@ -116,17 +116,10 @@ export async function refundAIRateLimit(
   await dbConnect();
 
   const targetDateKey = dateKey ?? getDateKey();
-  const updated = await AIUsage.updateOne(
-    { user: userId, category, dateKey: targetDateKey, count: { $gte: cost } },
-    { $inc: { count: -cost } }
+  await AIUsage.updateOne(
+    { user: userId, category, dateKey: targetDateKey },
+    [{ $set: { count: { $max: [0, { $subtract: ["$count", cost] }] } } }]
   );
-
-  if (updated.matchedCount === 0) {
-    await AIUsage.updateOne(
-      { user: userId, category, dateKey: targetDateKey, count: { $gt: 0 } },
-      { $set: { count: 0 } }
-    );
-  }
 }
 
 /**

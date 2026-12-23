@@ -1,17 +1,19 @@
 import { Module, Lesson } from "@/lib/models";
-import { LESSON_GENERATION_LEASE_MS } from "@/lib/utils/lessonGeneration";
+import {
+  LESSON_GENERATION_LEASE_MS,
+  availableModuleReservationFilter,
+} from "@/lib/utils/lessonGeneration";
 
 export type ModuleContentStatus = "skeleton" | "generating" | "completed" | "failed";
 
 /**
- * Calculates the content status for a module based on its lessons' generation status.
- * Treats expired "generating" leases without saved content as failed and expired
- * leases with previously saved content as completed so a crashed request cannot
- * leave a module permanently stuck in "generating".
- *
- * @param moduleId - The module ID to check
- * @param now - Optional reference timestamp for lease expiration checks
- * @returns The calculated status based on lesson states
+ * Calculates the content status for a module based on its lessons, agreeing
+ * with the bulk-generation rule:
+ * - A lesson with saved non-blank content is never failed or skeleton (only
+ *   "generating" while its lease is active; otherwise "completed").
+ * - A text lesson with no saved non-blank content and an expired "generating"
+ *   lease counts as "failed".
+ * - Precedence: failed > generating > skeleton > completed.
  */
 export async function calculateModuleStatus(
   moduleId: string,
@@ -21,19 +23,24 @@ export async function calculateModuleStatus(
   const [failedCount, skeletonCount, generatingCount] = await Promise.all([
     Lesson.countDocuments({
       module: moduleId,
+      contentType: { $nin: ["video", "file"] },
+      content: { $not: /\S/ },
+      videoUrl: { $not: /\S/ },
       $or: [
         { generationStatus: "failed" },
         {
           generationStatus: "generating",
           updatedAt: { $lte: leaseCutoff },
-          content: { $in: ["", null] },
         },
       ],
     }),
     Lesson.countDocuments({
       module: moduleId,
-      generationStatus: "skeleton",
       contentType: { $nin: ["video", "file"] },
+      content: { $not: /\S/ },
+      videoUrl: { $not: /\S/ },
+      // Includes "completed" with blank content, which bulk still treats as pending.
+      generationStatus: { $nin: ["failed", "generating"] },
     }),
     Lesson.countDocuments({
       module: moduleId,
@@ -49,38 +56,104 @@ export async function calculateModuleStatus(
 }
 
 /**
- * Recalculates and updates the content status for a module based on its lessons.
- *
- * @param moduleId - The module ID to update
- * @returns The new status that was set
+ * Recalculates and updates contentStatus for a module ONLY when it is not held
+ * by an active reservation. Never clears a module reservation.
  */
 export async function recalculateModuleStatus(
-  moduleId: string
+  moduleId: string,
+  now = Date.now()
 ): Promise<ModuleContentStatus> {
-  const status = await calculateModuleStatus(moduleId);
+  const status = await calculateModuleStatus(moduleId, now);
 
-  await Module.findByIdAndUpdate(moduleId, { contentStatus: status });
+  await Module.updateOne(
+    { _id: moduleId, ...availableModuleReservationFilter(now) },
+    { $set: { contentStatus: status } }
+  );
 
   return status;
 }
 
 /**
- * Updates module status to completed only if all lessons are completed.
- * Use this after successfully completing a single lesson generation.
- *
- * @param moduleId - The module ID to check and potentially update
- * @returns true if the module was marked as completed, false otherwise
+ * Ends a module reservation conditional on its reservationId and writes the
+ * recalculated contentStatus atomically. Nothing without the matching id can
+ * clear the reservation.
+ */
+export async function finishModuleReservation(
+  moduleId: string,
+  reservationId: string,
+  now = Date.now()
+): Promise<ModuleContentStatus> {
+  const status = await calculateModuleStatus(moduleId, now);
+
+  await Module.updateOne(
+    { _id: moduleId, generationReservationId: reservationId },
+    {
+      $set: { contentStatus: status },
+      $unset: {
+        generationReservationId: 1,
+        generationReservationExpiresAt: 1,
+      },
+    }
+  );
+
+  return status;
+}
+
+/**
+ * Releases a module reservation conditional on its reservationId (used on
+ * failed enqueue, rate-limit block, or final job failure).
+ */
+export async function releaseModuleReservation(
+  moduleId: string,
+  reservationId: string,
+  fallbackStatus?: ModuleContentStatus
+): Promise<void> {
+  // A failing status query must not leave the reservation behind.
+  const status =
+    fallbackStatus ??
+    (await calculateModuleStatus(moduleId).catch(() => undefined));
+
+  await Module.updateOne(
+    { _id: moduleId, generationReservationId: reservationId },
+    {
+      ...(status ? { $set: { contentStatus: status } } : {}),
+      $unset: {
+        generationReservationId: 1,
+        generationReservationExpiresAt: 1,
+      },
+    }
+  );
+}
+
+/**
+ * Updates module status to completed only if no incomplete text lessons remain
+ * and the module is not currently held by an active reservation.
  */
 export async function markModuleCompletedIfReady(
-  moduleId: string
+  moduleId: string,
+  now = Date.now()
 ): Promise<boolean> {
+  const leaseCutoff = new Date(now - LESSON_GENERATION_LEASE_MS);
   const incompleteCount = await Lesson.countDocuments({
     module: moduleId,
-    generationStatus: { $ne: "completed" },
+    $or: [
+      {
+        generationStatus: "generating",
+        $or: [{ updatedAt: { $gt: leaseCutoff } }, { updatedAt: null }],
+      },
+      {
+        contentType: { $nin: ["video", "file"] },
+        content: { $not: /\S/ },
+        videoUrl: { $not: /\S/ },
+      },
+    ],
   });
 
   if (incompleteCount === 0) {
-    await Module.findByIdAndUpdate(moduleId, { contentStatus: "completed" });
+    await Module.updateOne(
+      { _id: moduleId, ...availableModuleReservationFilter(now) },
+      { $set: { contentStatus: "completed" } }
+    );
     return true;
   }
 

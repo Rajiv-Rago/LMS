@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import mongoose from "mongoose";
 import type { LearnerProfile } from "@/lib/ai/intake/profile";
 import { dbConnect } from "@/lib/db";
@@ -14,16 +15,22 @@ import {
 import { LessonContentGeneratorService } from "@/lib/ai/services/lessonContentGenerator";
 import { extractTargetLevel, extractComplexity } from "@/lib/ai/utils/promptUtils";
 import { logAIGeneration } from "@/lib/utils/aiGenerationLogger";
-import { recalculateModuleStatus } from "@/lib/utils/moduleStatusUpdater";
-import { markModuleCompletedIfReady } from "@/lib/utils/moduleStatusUpdater";
 import {
+  finishModuleReservation,
+  markModuleCompletedIfReady,
+  recalculateModuleStatus,
+  releaseModuleReservation,
+} from "@/lib/utils/moduleStatusUpdater";
+import {
+  MODULE_RESERVATION_TTL_MS,
   availableLessonClaimFilter,
-  availableModuleGenerationFilter,
+  availableModuleReservationFilter,
   isAuthoredLesson,
   isLessonPendingGeneration,
   pendingLessonGenerationFilter,
   validateGeneratedLessonContent,
   wasLessonPreviouslyCompleted,
+  withLessonGenerationDeadline,
 } from "@/lib/utils/lessonGeneration";
 import { sendNotification } from "@/lib/notifications";
 import { captureException } from "@/lib/logger";
@@ -47,17 +54,16 @@ function buildModuleTestTitle(moduleTitle: string): string {
   return `${prefix}${MODULE_TEST_SUFFIX}`;
 }
 
-async function cleanupIncompleteSyllabusCourse(
-  courseId: mongoose.Types.ObjectId
-): Promise<void> {
-  const existingModules = await Module.find({ course: courseId }, { _id: 1 }).lean();
-  const moduleIds = existingModules.map((m) => m._id);
-  if (moduleIds.length > 0) {
-    await Lesson.deleteMany({ module: { $in: moduleIds } });
-  }
-  await Assignment.deleteMany({ course: courseId });
-  await Module.deleteMany({ course: courseId });
-  await Course.deleteOne({ _id: courseId });
+function isDuplicateSyllabusJobError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const mongoErr = error as {
+    code?: number;
+    keyPattern?: Record<string, unknown>;
+    message?: string;
+  };
+  if (mongoErr.code !== 11000) return false;
+  if (mongoErr.keyPattern && "syllabusJobId" in mongoErr.keyPattern) return true;
+  return typeof mongoErr.message === "string" && mongoErr.message.includes("syllabusJobId");
 }
 
 // ──────── ai.generate-syllabus ────────
@@ -110,33 +116,33 @@ registerHandler(
     });
 
     if (!resolved) {
-      captureException(new Error(`Provider not configured: ${provider || process.env.AI_PROVIDER || "openai"}`), {
-        operation: "resolve-provider",
-        jobType: "ai.generate-syllabus",
-      });
+      captureException(
+        new Error(
+          `Provider not configured: ${provider || process.env.AI_PROVIDER || "openai"}`
+        ),
+        {
+          operation: "resolve-provider",
+          jobType: "ai.generate-syllabus",
+        }
+      );
       throw new Error("AI service is temporarily unavailable");
     }
 
     await dbConnect();
 
-    // Tie the course document deterministically to its queue job _id so a hard crash
-    // followed by a queue retry never produces duplicate courses.
-    const deterministicCourseId =
-      jobId && mongoose.Types.ObjectId.isValid(jobId)
-        ? new mongoose.Types.ObjectId(jobId)
-        : undefined;
+    const normalizedJobId =
+      typeof jobId === "string" && jobId.trim().length > 0 ? jobId.trim() : undefined;
 
-    if (deterministicCourseId) {
-      const existingCourse = await Course.findOne({
-        _id: deterministicCourseId,
-        owner: userId,
-      });
+    if (normalizedJobId) {
+      // Ensure the unique partial index on syllabusJobId exists before relying on it.
+      await Course.init();
+      const existingCourse = await Course.findOne(
+        { syllabusJobId: normalizedJobId },
+        null,
+        { includeSoftDeleted: true }
+      );
       if (existingCourse) {
-        if (existingCourse.syllabusStatus === "completed") {
-          return { courseId: existingCourse._id.toString() };
-        }
-        // Previous attempt crashed partway through persistence — clean up its partial records.
-        await cleanupIncompleteSyllabusCourse(deterministicCourseId);
+        return { courseId: existingCourse._id.toString() };
       }
     }
 
@@ -163,199 +169,274 @@ registerHandler(
         ? passingScore
         : 70;
 
-    const course = await Course.create({
-      ...(deterministicCourseId ? { _id: deterministicCourseId } : {}),
-      title: syllabus.courseTitle,
-      description: syllabus.courseDescription,
-      instructor: userId,
-      owner: userId,
-      syllabusStatus: "generating",
-      learnerProfile,
-      syllabusPrompt: `Topic: ${topic}\nLevel: ${targetLevel}\nComplexity: ${complexity ?? targetLevel}\nDuration: ${estimatedDuration}\nPassing Score: ${effectivePassingScore}${additionalContext ? `\nContext: ${additionalContext}` : ""}${knowledgeProfile ? `\nKnowledge Profile: ${knowledgeProfile}` : ""}`,
-      passingScore: effectivePassingScore,
-      aiPreferences: {
-        defaultProvider: resolved.provider,
-        defaultModel: resolved.model,
-      },
-      references: syllabus.references ?? [],
-      isPublished: true,
-    });
-
+    // Each attempt uses a fresh course _id and inserts the completed Course LAST
+    // as the commit point, so nothing is visible until all children and video
+    // enrichments are ready.
+    const courseId = new mongoose.Types.ObjectId();
     const createdModuleIds: mongoose.Types.ObjectId[] = [];
     const createdLessonIds: mongoose.Types.ObjectId[] = [];
     const createdAssignmentIds: mongoose.Types.ObjectId[] = [];
-    let modulePromises: Promise<InstanceType<typeof Module>>[] = [];
+    const allNestedWrites: Promise<unknown>[] = [];
+    let attemptFailed = false;
+
+    const trackWrite = <T>(promise: Promise<T>): Promise<T> => {
+      allNestedWrites.push(promise);
+      return promise;
+    };
+
+    const cleanupAttemptRecords = async () => {
+      // Drain all nested writes (including sibling lesson writes inside a
+      // module that already rejected) before deleting ONLY this attempt's IDs.
+      let settledCount = 0;
+      while (settledCount < allNestedWrites.length) {
+        const batch = allNestedWrites.slice(settledCount);
+        settledCount = allNestedWrites.length;
+        await Promise.allSettled(batch);
+      }
+
+      if (createdLessonIds.length > 0) {
+        await Lesson.deleteMany({ _id: { $in: createdLessonIds } });
+      }
+      if (createdAssignmentIds.length > 0) {
+        await Assignment.deleteMany({ _id: { $in: createdAssignmentIds } });
+      }
+      if (createdModuleIds.length > 0) {
+        await Module.deleteMany({ _id: { $in: createdModuleIds } });
+      }
+    };
 
     let modules: InstanceType<typeof Module>[];
     try {
       const resourceProvider = createAIProvider(resolved);
-      modulePromises = syllabus.modules.map(
-        async (moduleData, moduleIndex) => {
-          const courseModule = await Module.create({
-            title: moduleData.title,
-            description: moduleData.description,
-            course: course._id,
-            order: moduleData.order ?? moduleIndex,
-            contentStatus: "skeleton",
-            isPublished: true,
-          });
-          createdModuleIds.push(courseModule._id);
-
-          const lessonPromises = moduleData.lessons.map(
-            async (lessonData, lessonIndex) => {
-              const isVideoLesson =
-                includeVideos &&
-                lessonData.contentType === "video" &&
-                lessonData.videoSearchQuery;
-
-              const learningResources = await selectLearningResources(resourceProvider, {
-                courseTitle: syllabus.courseTitle,
-                lessonTitle: lessonData.title,
-                lessonOutline: lessonData.outline,
-                targetLevel,
-              }).catch(error => {
-                captureException(error, { operation: "Find initial learning resources" });
-                return [];
-              });
-
-              const createdLesson = await Lesson.create({
-                title: lessonData.title,
-                module: courseModule._id,
-                contentType: isVideoLesson ? "video" : "text",
-                content: "",
-                learningResources,
-                order: lessonData.order ?? lessonIndex,
-                generationStatus: "skeleton",
-                lessonOutline: isVideoLesson
-                  ? lessonData.videoSearchQuery
-                  : lessonData.outline,
-                isPublished: true,
-              });
-              createdLessonIds.push(createdLesson._id);
-              return createdLesson;
+      const modulePromises = syllabus.modules.map((moduleData, moduleIndex) =>
+        trackWrite(
+          (async () => {
+            if (attemptFailed) {
+              throw new Error("Syllabus attempt aborted");
             }
-          );
+            const courseModule = await trackWrite(
+              Module.create({
+                title: moduleData.title,
+                description: moduleData.description,
+                course: courseId,
+                order: moduleData.order ?? moduleIndex,
+                contentStatus: "skeleton",
+                isPublished: true,
+              }).then((created) => {
+                createdModuleIds.push(created._id);
+                return created;
+              })
+            );
 
-          const lessons = await Promise.all(lessonPromises);
-          courseModule.lessons = lessons.map((l) => l._id);
-          await courseModule.save();
+            const lessonPromises = moduleData.lessons.map(
+              (lessonData, lessonIndex) =>
+                trackWrite(
+                  (async () => {
+                    const isVideoLesson =
+                      includeVideos &&
+                      lessonData.contentType === "video" &&
+                      lessonData.videoSearchQuery;
 
-          // Each module ends with a test gating completion (passingScore on the course).
-          // Created as a placeholder quiz; questions are filled by lesson-content generation later.
-          const assignment = await Assignment.create({
-            title: buildModuleTestTitle(moduleData.title),
-            description: `End-of-module test for "${moduleData.title}". Score at least ${effectivePassingScore}% to mark the module as completed.`,
-            course: course._id,
-            module: courseModule._id,
-            dueDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
-            points: 100,
-            submissionType: "text",
-            isPublished: true,
-            assignmentType: "quiz",
-            questions: [],
-            quizSettings: { shuffleQuestions: false, showCorrectAnswers: true },
-          });
-          createdAssignmentIds.push(assignment._id);
+                    const learningResources = await selectLearningResources(
+                      resourceProvider,
+                      {
+                        courseTitle: syllabus.courseTitle,
+                        lessonTitle: lessonData.title,
+                        lessonOutline: lessonData.outline,
+                        targetLevel,
+                      }
+                    ).catch((error) => {
+                      captureException(error, {
+                        operation: "Find initial learning resources",
+                      });
+                      return [];
+                    });
 
-          return courseModule;
-        }
+                    return trackWrite(
+                      Lesson.create({
+                        title: lessonData.title,
+                        module: courseModule._id,
+                        contentType: isVideoLesson ? "video" : "text",
+                        content: "",
+                        learningResources,
+                        order: lessonData.order ?? lessonIndex,
+                        generationStatus: "skeleton",
+                        lessonOutline: isVideoLesson
+                          ? lessonData.videoSearchQuery
+                          : lessonData.outline,
+                        isPublished: true,
+                      }).then((created) => {
+                        createdLessonIds.push(created._id);
+                        return created;
+                      })
+                    );
+                  })()
+                )
+            );
+
+            const lessons = await Promise.all(lessonPromises);
+            courseModule.lessons = lessons.map((l) => l._id);
+            await trackWrite(courseModule.save());
+
+            // Each module ends with a test gating completion (passingScore on the course).
+            await trackWrite(
+              Assignment.create({
+                title: buildModuleTestTitle(moduleData.title),
+                description: `End-of-module test for "${moduleData.title}". Score at least ${effectivePassingScore}% to mark the module as completed.`,
+                course: courseId,
+                module: courseModule._id,
+                dueDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
+                points: 100,
+                submissionType: "text",
+                isPublished: true,
+                assignmentType: "quiz",
+                questions: [],
+                quizSettings: { shuffleQuestions: false, showCorrectAnswers: true },
+              }).then((created) => {
+                createdAssignmentIds.push(created._id);
+                return created;
+              })
+            );
+
+            return courseModule;
+          })()
+        )
       );
 
       modules = await Promise.all(modulePromises);
-      course.modules = modules.map((m) => m._id);
-      course.syllabusStatus = "completed";
-      await course.save();
+
+      // Fill video lessons with YouTube data BEFORE committing the course document
+      if (includeVideos && env.YOUTUBE_API_KEY && createdLessonIds.length > 0) {
+        const videoLessons = await Lesson.find({
+          _id: { $in: createdLessonIds },
+          contentType: "video",
+          generationStatus: "skeleton",
+        });
+
+        const fillVideoLesson = async (lesson: InstanceType<typeof Lesson>) => {
+          try {
+            const query = lesson.lessonOutline || lesson.title;
+            const rawResults = await searchYouTubeVideos(env.YOUTUBE_API_KEY!, {
+              topic: query,
+              maxResults: 5,
+            });
+
+            const filtered = filterAndDedup(rawResults);
+
+            if (filtered.length === 0) {
+              lesson.contentType = "text";
+              lesson.generationStatus = "skeleton";
+              await trackWrite(lesson.save());
+              return;
+            }
+
+            const best = filtered[0];
+            lesson.videoUrl = `https://www.youtube.com/embed/${best.videoId}`;
+            lesson.youtubeMetadata = {
+              videoId: best.videoId,
+              channelName: best.channelName,
+              channelId: best.channelId,
+              thumbnailUrl: best.thumbnailUrl,
+              viewCount: best.viewCount,
+              publishedAt: best.publishedAt
+                ? new Date(best.publishedAt)
+                : undefined,
+              videoDuration: best.duration,
+            };
+            lesson.content = best.title;
+            lesson.generationStatus = "completed";
+            await trackWrite(lesson.save());
+          } catch (videoError) {
+            captureException(videoError, {
+              operation: `Error fetching YouTube video for lesson ${lesson._id}`,
+            });
+            // A failed save can leave the video fields set in memory; saved as
+            // a text lesson, the title would pass for finished content.
+            lesson.contentType = "text";
+            lesson.generationStatus = "skeleton";
+            lesson.content = "";
+            lesson.videoUrl = undefined;
+            lesson.youtubeMetadata = undefined;
+            await trackWrite(lesson.save());
+          }
+        };
+
+        await Promise.allSettled(videoLessons.map(fillVideoLesson));
+
+        if (videoLessons.length > 0) {
+          const affectedModuleIds = [
+            ...new Set(videoLessons.map((lesson) => lesson.module.toString())),
+          ];
+          await Promise.all(
+            affectedModuleIds.map((modId) => recalculateModuleStatus(modId))
+          );
+        }
+      }
     } catch (persistError) {
-      // Wait for any concurrent module/lesson writes to settle before deleting
-      // only the records created by this failed attempt.
-      await Promise.allSettled(modulePromises);
-      try {
-        if (createdLessonIds.length > 0) {
-          await Lesson.deleteMany({ _id: { $in: createdLessonIds } });
-        }
-        if (createdAssignmentIds.length > 0) {
-          await Assignment.deleteMany({ _id: { $in: createdAssignmentIds } });
-        }
-        if (createdModuleIds.length > 0) {
-          await Lesson.deleteMany({ module: { $in: createdModuleIds } });
-          await Module.deleteMany({ _id: { $in: createdModuleIds } });
-        }
-        await Assignment.deleteMany({ course: course._id });
-        await Module.deleteMany({ course: course._id });
-        await Course.deleteOne({ _id: course._id });
-      } catch (cleanupError) {
+      attemptFailed = true;
+      await cleanupAttemptRecords().catch((cleanupError) => {
         captureException(cleanupError, {
           operation: "Cleanup partial syllabus records after persistence failure",
         });
-        await Course.updateOne(
-          { _id: course._id },
-          { $set: { syllabusStatus: "failed" } }
-        ).catch(() => {});
-      }
+      });
       throw persistError;
     }
 
-    // Fill video lessons with YouTube data if applicable
-    if (includeVideos && env.YOUTUBE_API_KEY) {
-      const videoLessons = await Lesson.find({
-        module: { $in: modules.map((m) => m._id) },
-        contentType: "video",
-        generationStatus: "skeleton",
+    // Commit point: insert the completed course document last.
+    let course;
+    try {
+      course = await Course.create({
+        _id: courseId,
+        title: syllabus.courseTitle,
+        description: syllabus.courseDescription,
+        instructor: userId,
+        owner: userId,
+        modules: modules.map((m) => m._id),
+        syllabusStatus: "completed",
+        ...(normalizedJobId ? { syllabusJobId: normalizedJobId } : {}),
+        learnerProfile,
+        syllabusPrompt: `Topic: ${topic}\nLevel: ${targetLevel}\nComplexity: ${complexity ?? targetLevel}\nDuration: ${estimatedDuration}\nPassing Score: ${effectivePassingScore}${additionalContext ? `\nContext: ${additionalContext}` : ""}${knowledgeProfile ? `\nKnowledge Profile: ${knowledgeProfile}` : ""}`,
+        passingScore: effectivePassingScore,
+        aiPreferences: {
+          defaultProvider: resolved.provider,
+          defaultModel: resolved.model,
+        },
+        references: syllabus.references ?? [],
+        isPublished: true,
+      });
+    } catch (courseCreateError) {
+      attemptFailed = true;
+      // The insert may have applied even though it reported an error. Never
+      // delete the children of a course that exists (if this check itself
+      // fails, the records are left in place).
+      const committed = await Course.exists({ _id: courseId }).setOptions({
+        includeSoftDeleted: true,
+      });
+      if (committed) {
+        captureException(courseCreateError, {
+          operation: "Syllabus course insert reported an error after applying",
+        });
+        return { courseId: courseId.toString() };
+      }
+
+      await cleanupAttemptRecords().catch((cleanupError) => {
+        captureException(cleanupError, {
+          operation: "Cleanup syllabus child records after course insert failure",
+        });
       });
 
-      const fillVideoLesson = async (lesson: InstanceType<typeof Lesson>) => {
-        try {
-          const query = lesson.lessonOutline || lesson.title;
-          const rawResults = await searchYouTubeVideos(env.YOUTUBE_API_KEY!, {
-            topic: query,
-            maxResults: 5,
-          });
-
-          const filtered = filterAndDedup(rawResults);
-
-          if (filtered.length === 0) {
-            lesson.contentType = "text";
-            lesson.generationStatus = "skeleton";
-            await lesson.save();
-            return;
-          }
-
-          const best = filtered[0];
-          lesson.videoUrl = `https://www.youtube.com/embed/${best.videoId}`;
-          lesson.youtubeMetadata = {
-            videoId: best.videoId,
-            channelName: best.channelName,
-            channelId: best.channelId,
-            thumbnailUrl: best.thumbnailUrl,
-            viewCount: best.viewCount,
-            publishedAt: best.publishedAt
-              ? new Date(best.publishedAt)
-              : undefined,
-            videoDuration: best.duration,
-          };
-          lesson.content = best.title;
-          lesson.generationStatus = "completed";
-          await lesson.save();
-        } catch (videoError) {
-          captureException(videoError, {
-            operation: `Error fetching YouTube video for lesson ${lesson._id}`,
-          });
-          lesson.contentType = "text";
-          lesson.generationStatus = "skeleton";
-          await lesson.save();
-        }
-      };
-
-      await Promise.allSettled(videoLessons.map(fillVideoLesson));
-
-      if (videoLessons.length > 0) {
-        const affectedModuleIds = [
-          ...new Set(videoLessons.map((lesson) => lesson.module.toString())),
-        ];
-        await Promise.all(
-          affectedModuleIds.map((modId) => recalculateModuleStatus(modId))
+      if (normalizedJobId && isDuplicateSyllabusJobError(courseCreateError)) {
+        const existingCourse = await Course.findOne(
+          { syllabusJobId: normalizedJobId },
+          null,
+          { includeSoftDeleted: true }
         );
+        if (existingCourse) {
+          return { courseId: existingCourse._id.toString() };
+        }
       }
+
+      throw courseCreateError;
     }
 
     await logAIGeneration({
@@ -395,7 +476,7 @@ registerHandler(
       provider,
       model,
       userId,
-      reservationTimestamp,
+      reservationId,
     } = data as {
       courseId: string;
       moduleId: string;
@@ -403,7 +484,7 @@ registerHandler(
       provider?: string;
       model?: string;
       userId: string;
-      reservationTimestamp?: string;
+      reservationId?: string;
     };
 
     await dbConnect();
@@ -429,19 +510,117 @@ registerHandler(
     });
 
     if (!resolved) {
-      captureException(new Error(`Provider not configured: ${provider || "default"}`), {
-        operation: "resolve-provider",
-        jobType: "ai.generate-module-content",
-      });
+      captureException(
+        new Error(`Provider not configured: ${provider || "default"}`),
+        {
+          operation: "resolve-provider",
+          jobType: "ai.generate-module-content",
+        }
+      );
       throw new Error("AI service is temporarily unavailable");
     }
 
     const courseModule = await Module.findOne({
       _id: moduleId,
       course: courseId,
-    }).populate("lessons");
+    });
 
     if (!courseModule) throw new Error("Module not found");
+
+    const targetLevel = extractTargetLevel(course.syllabusPrompt);
+    const lessons = await Lesson.find({ module: moduleId }).sort({ order: 1 });
+    const hasPendingLessons = lessons.some((l) => isLessonPendingGeneration(l));
+
+    // Ownership check via dedicated Module reservation fields:
+    // - If a reservationId was passed by the route, verify ownership and keep
+    //   that same id across retries; if it belongs to someone else, do nothing.
+    // - If invoked directly without a reservationId, acquire a temporary one
+    //   only when available.
+    const hasRouteReservation =
+      typeof reservationId === "string" && reservationId.length > 0;
+    const effectiveReservationId = hasRouteReservation
+      ? reservationId
+      : crypto.randomUUID();
+    const now = Date.now();
+
+    if (hasRouteReservation) {
+      const updateSet: Record<string, unknown> = {
+        generationReservationExpiresAt: new Date(now + MODULE_RESERVATION_TTL_MS),
+      };
+      if (hasPendingLessons) {
+        updateSet.contentStatus = "generating";
+        updateSet.generationConfig = {
+          provider: resolved.provider,
+          model: resolved.model,
+        };
+      }
+
+      const claimed = await Module.findOneAndUpdate(
+        {
+          _id: moduleId,
+          course: courseId,
+          generationReservationId: effectiveReservationId,
+        },
+        { $set: updateSet },
+        { new: true }
+      );
+
+      if (!claimed) {
+        // Reservation belongs to someone else or was already released: do nothing.
+        return {
+          moduleId,
+          totalLessons: lessons.length,
+          failedLessons: 0,
+          skippedLessons: lessons.length,
+          reservationLost: true,
+          durationMs: Date.now() - startTime,
+        };
+      }
+    } else if (hasPendingLessons) {
+      const claimed = await Module.findOneAndUpdate(
+        {
+          _id: moduleId,
+          course: courseId,
+          ...availableModuleReservationFilter(now),
+        },
+        {
+          $set: {
+            generationReservationId: effectiveReservationId,
+            generationReservationExpiresAt: new Date(
+              now + MODULE_RESERVATION_TTL_MS
+            ),
+            contentStatus: "generating",
+            generationConfig: {
+              provider: resolved.provider,
+              model: resolved.model,
+            },
+          },
+        },
+        { new: true }
+      );
+
+      if (!claimed) {
+        return {
+          moduleId,
+          totalLessons: lessons.length,
+          failedLessons: 0,
+          skippedLessons: lessons.length,
+          reservationLost: true,
+          durationMs: Date.now() - startTime,
+        };
+      }
+    } else {
+      // Direct invocation with no pending lessons and no route reservation:
+      // preserve generationConfig and just ensure status is consistent.
+      await recalculateModuleStatus(moduleId);
+      return {
+        moduleId,
+        totalLessons: lessons.length,
+        failedLessons: 0,
+        skippedLessons: lessons.length,
+        durationMs: Date.now() - startTime,
+      };
+    }
 
     const lessonService = new LessonContentGeneratorService({
       provider: resolved.provider,
@@ -449,67 +628,13 @@ registerHandler(
       model: resolved.model,
     });
 
-    const targetLevel = extractTargetLevel(course.syllabusPrompt);
-    const lessons = await Lesson.find({ module: moduleId }).sort({ order: 1 });
-    const hasPendingLessons = lessons.some((l) => isLessonPendingGeneration(l));
-
-    if (hasPendingLessons) {
-      const claimNow = new Date();
-      const parsedReservation = reservationTimestamp
-        ? new Date(reservationTimestamp)
-        : null;
-      const hasValidReservation =
-        parsedReservation !== null && !Number.isNaN(parsedReservation.getTime());
-
-      const moduleClaimFilter = hasValidReservation
-        ? {
-            _id: moduleId,
-            course: courseId,
-            $or: [
-              { contentStatus: "generating", updatedAt: parsedReservation },
-              ...availableModuleGenerationFilter(claimNow.getTime()).$or,
-            ],
-          }
-        : {
-            _id: moduleId,
-            course: courseId,
-            ...availableModuleGenerationFilter(claimNow.getTime()),
-          };
-
-      const claimedModule = await Module.findOneAndUpdate(
-        moduleClaimFilter,
-        {
-          $set: {
-            contentStatus: "generating",
-            generationConfig: {
-              provider: resolved.provider,
-              model: resolved.model,
-            },
-            updatedAt: claimNow,
-          },
-        },
-        { new: true, timestamps: false }
-      );
-
-      if (!claimedModule) {
-        throw new Error("Module is already being generated");
-      }
-    }
-
     let previousLessonsSummary = "";
     let skippedLessons = 0;
-    let failedAttempts = 0;
+    const failedLessonIds = new Set<string>();
+    let reservationLost = false;
 
     try {
       for (const lesson of lessons) {
-        if (lesson.generationStatus === "completed") {
-          skippedLessons++;
-          if (lesson.keyTakeaways && lesson.keyTakeaways.length > 0) {
-            previousLessonsSummary += `\n${lesson.title}: ${lesson.keyTakeaways.join("; ")}`;
-          }
-          continue;
-        }
-
         if (!isLessonPendingGeneration(lesson)) {
           skippedLessons++;
           if (lesson.keyTakeaways && lesson.keyTakeaways.length > 0) {
@@ -518,11 +643,21 @@ registerHandler(
           continue;
         }
 
-        // Refresh module reservation lease while actively processing lessons
-        await Module.updateOne(
-          { _id: moduleId, contentStatus: "generating" },
-          { $set: { updatedAt: new Date() } }
-        ).catch(() => {});
+        // Renew reservation expiry conditional on our reservation id before spending AI calls
+        const renewed = await Module.updateOne(
+          { _id: moduleId, generationReservationId: effectiveReservationId },
+          {
+            $set: {
+              generationReservationExpiresAt: new Date(
+                Date.now() + MODULE_RESERVATION_TTL_MS
+              ),
+            },
+          }
+        );
+        if (renewed.matchedCount === 0) {
+          reservationLost = true;
+          break;
+        }
 
         const lessonStartTime = Date.now();
         const claimTimestamp = new Date();
@@ -542,11 +677,7 @@ registerHandler(
 
         if (!previousLesson) {
           const latest = await Lesson.findById(lesson._id);
-          if (
-            latest?.generationStatus === "completed" &&
-            latest.keyTakeaways &&
-            latest.keyTakeaways.length > 0
-          ) {
+          if (latest?.keyTakeaways && latest.keyTakeaways.length > 0) {
             previousLessonsSummary += `\n${latest.title}: ${latest.keyTakeaways.join("; ")}`;
           }
           skippedLessons++;
@@ -572,36 +703,41 @@ registerHandler(
         let result;
         let validated;
         try {
-          result = await lessonService.generateLessonContent(
-            {
-              courseTitle: course.title,
-              courseDescription: course.description,
-              moduleTitle: courseModule.title,
-              lessonTitle: lesson.title,
-              lessonOutline: lesson.lessonOutline || "",
-              previousLessonsSummary: summaryForPrompt || undefined,
-              targetLevel,
-              courseDepth: extractComplexity(course.syllabusPrompt),
-              learnerProfile: course.learnerProfile,
-              tier: (tier as AITier) || undefined,
-            },
-            course.references ?? []
+          result = await withLessonGenerationDeadline((signal) =>
+            lessonService.generateLessonContent(
+              {
+                courseTitle: course.title,
+                courseDescription: course.description,
+                moduleTitle: courseModule.title,
+                lessonTitle: lesson.title,
+                lessonOutline: lesson.lessonOutline || "",
+                previousLessonsSummary: summaryForPrompt || undefined,
+                targetLevel,
+                courseDepth: extractComplexity(course.syllabusPrompt),
+                learnerProfile: course.learnerProfile,
+                tier: (tier as AITier) || undefined,
+                signal,
+              },
+              course.references ?? []
+            )
           );
           validated = validateGeneratedLessonContent({
             content: result.content.content,
             keyTakeaways: result.content.keyTakeaways,
           });
         } catch (lessonError) {
-          failedAttempts++;
+          failedLessonIds.add(lesson._id.toString());
           captureException(lessonError, {
             operation: `Error generating lesson ${lesson._id}`,
           });
           if (wasCompleted) {
-            // Preserve previously completed lesson content, status, and original generationConfig
             await Lesson.updateOne(claimFilter, {
               $set: { generationStatus: "completed" },
             });
-            if (previousLesson.keyTakeaways && previousLesson.keyTakeaways.length > 0) {
+            if (
+              previousLesson.keyTakeaways &&
+              previousLesson.keyTakeaways.length > 0
+            ) {
               previousLessonsSummary += `\n${lesson.title}: ${previousLesson.keyTakeaways.join("; ")}`;
             }
           } else {
@@ -646,7 +782,8 @@ registerHandler(
             updateFields.previousContent = previousLesson.content;
             updateFields.previousKeyTakeaways = previousLesson.keyTakeaways || [];
             updateFields.previousSources = previousLesson.sources || [];
-            updateFields.previousLearningResources = previousLesson.learningResources || [];
+            updateFields.previousLearningResources =
+              previousLesson.learningResources || [];
           }
 
           const saved = await Lesson.updateOne(
@@ -677,7 +814,7 @@ registerHandler(
             previousLessonsSummary += `\n${lesson.title}: ${validated.keyTakeaways.join("; ")}`;
           }
         } catch (saveError) {
-          failedAttempts++;
+          failedLessonIds.add(lesson._id.toString());
           captureException(saveError, {
             operation: `Error saving generated lesson ${lesson._id}`,
           });
@@ -686,46 +823,61 @@ registerHandler(
           }).catch(() => {});
         }
       }
-    } finally {
-      await recalculateModuleStatus(moduleId);
+    } catch (unexpectedError) {
+      // If we created a local reservation (not passed in job data), release it;
+      // route-owned reservations stay alive across worker retries and are
+      // released by the worker on final failure.
+      if (!hasRouteReservation) {
+        await releaseModuleReservation(moduleId, effectiveReservationId).catch(
+          () => {}
+        );
+      }
+      throw unexpectedError;
     }
 
-    const failedLessons = await Lesson.countDocuments({
-      module: moduleId,
-      generationStatus: "failed",
-    });
+    if (reservationLost) {
+      return {
+        moduleId,
+        totalLessons: lessons.length,
+        failedLessons: failedLessonIds.size,
+        skippedLessons,
+        reservationLost: true,
+        durationMs: Date.now() - startTime,
+      };
+    }
 
-    const reportedFailureCount = failedLessons > 0 ? failedLessons : failedAttempts;
-    const lessonWord = reportedFailureCount === 1 ? "lesson" : "lessons";
+    // End the reservation conditional on our reservation id and write final module status.
+    await finishModuleReservation(moduleId, effectiveReservationId);
+
+    const jobFailedCount = failedLessonIds.size;
+    const lessonWord = jobFailedCount === 1 ? "lesson" : "lessons";
 
     await sendNotification({
       userId,
       type:
-        reportedFailureCount > 0
+        jobFailedCount > 0
           ? "ai.generation.partial_failure"
           : "ai.generation.completed",
       title:
-        reportedFailureCount > 0
+        jobFailedCount > 0
           ? "Content generation finished with failures"
           : "Content generation complete",
       message:
-        failedLessons > 0
-          ? `Module "${courseModule.title}" finished with ${failedLessons} failed ${lessonWord}. Retry the module to generate the remaining content.`
-          : failedAttempts > 0
-            ? `Module "${courseModule.title}" finished with ${failedAttempts} failed ${lessonWord}; existing completed content was preserved.`
-            : `Module "${courseModule.title}" content has been generated`,
+        jobFailedCount > 0
+          ? `Module "${courseModule.title}" finished with ${jobFailedCount} failed ${lessonWord}.`
+          : `Module "${courseModule.title}" content has been generated`,
       link: `/courses/${courseId}`,
       metadata: {
         moduleId,
         totalLessons: lessons.length,
-        failedLessons,
+        failedLessons: jobFailedCount,
       },
     });
 
     return {
       moduleId,
       totalLessons: lessons.length,
-      failedLessons,
+      failedLessons: jobFailedCount,
       skippedLessons,
       durationMs: Date.now() - startTime,
     };
@@ -787,10 +939,13 @@ registerHandler(
     });
 
     if (!resolved) {
-      captureException(new Error(`Provider not configured: ${provider || "default"}`), {
-        operation: "resolve-provider",
-        jobType: "ai.generate-lesson-content",
-      });
+      captureException(
+        new Error(`Provider not configured: ${provider || "default"}`),
+        {
+          operation: "resolve-provider",
+          jobType: "ai.generate-lesson-content",
+        }
+      );
       throw new Error("AI service is temporarily unavailable");
     }
 
@@ -868,22 +1023,25 @@ registerHandler(
     let result;
     let validated;
     try {
-      result = await lessonService.generateLessonContent(
-        {
-          courseTitle: course.title,
-          courseDescription: course.description,
-          moduleTitle: courseModule.title,
-          lessonTitle: lesson.title,
-          lessonOutline: lesson.lessonOutline || "",
-          previousLessonsSummary: previousLessonsSummary || undefined,
-          targetLevel,
-          courseDepth: extractComplexity(course.syllabusPrompt),
-          learnerProfile: course.learnerProfile,
-          feedback: feedback || undefined,
-          previousContent: feedback ? previousLesson.content : undefined,
-          tier: (tier as AITier) || undefined,
-        },
-        course.references ?? []
+      result = await withLessonGenerationDeadline((signal) =>
+        lessonService.generateLessonContent(
+          {
+            courseTitle: course.title,
+            courseDescription: course.description,
+            moduleTitle: courseModule.title,
+            lessonTitle: lesson.title,
+            lessonOutline: lesson.lessonOutline || "",
+            previousLessonsSummary: previousLessonsSummary || undefined,
+            targetLevel,
+            courseDepth: extractComplexity(course.syllabusPrompt),
+            learnerProfile: course.learnerProfile,
+            feedback: feedback || undefined,
+            previousContent: feedback ? previousLesson.content : undefined,
+            tier: (tier as AITier) || undefined,
+            signal,
+          },
+          course.references ?? []
+        )
       );
       validated = validateGeneratedLessonContent({
         content: result.content.content,

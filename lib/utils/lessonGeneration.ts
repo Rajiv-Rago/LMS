@@ -5,7 +5,7 @@ import { z } from "zod";
 export const LESSON_GENERATION_LEASE_MS = 180_000;
 export const LESSON_STREAM_TIMEOUT_MS = 105_000;
 export const RESOURCE_REFRESH_LEASE_MS = 120_000;
-export const MODULE_GENERATION_LEASE_MS = 5 * 60 * 1000;
+export const MODULE_RESERVATION_TTL_MS = 30 * 60 * 1000; // 30 minutes to cover queue wait
 export const MAX_KEY_TAKEAWAY_LENGTH = 500;
 export const MAX_KEY_TAKEAWAYS_COUNT = 20;
 
@@ -56,6 +56,12 @@ export function validateGeneratedLessonContent(input: unknown): {
   };
 }
 
+export function hasSavedLessonContent(lesson: {
+  content?: string | null;
+}): boolean {
+  return Boolean(lesson.content?.trim());
+}
+
 export function isLessonGenerationActive(
   lesson: {
     generationStatus?: string | null;
@@ -81,9 +87,44 @@ export function isResourceRefreshActive(
 }
 
 /**
- * Whether a lesson contains instructor/manually authored content (or a video URL)
- * without an AI generationStatus. Bulk generation must never overwrite or charge
- * for authored lessons.
+ * Effective display status for a lesson. An expired "generating" lease with
+ * saved non-blank content is shown as "completed" everywhere; without saved
+ * content it is shown as "failed".
+ */
+export function resolveEffectiveLessonStatus(
+  lesson: {
+    generationStatus?: string | null;
+    content?: string | null;
+    updatedAt?: Date | string;
+  },
+  now = Date.now()
+): string | undefined {
+  if (
+    lesson.generationStatus === "generating" &&
+    !isLessonGenerationActive(lesson, now)
+  ) {
+    return hasSavedLessonContent(lesson) ? "completed" : "failed";
+  }
+  return lesson.generationStatus ?? undefined;
+}
+
+/**
+ * Rewrites, in place, the status of serialized lessons whose generation lease
+ * has expired, so every view agrees. Unpopulated ids are left alone.
+ */
+export function applyEffectiveLessonStatus(lessons: unknown): void {
+  if (!Array.isArray(lessons)) return;
+  for (const lesson of lessons) {
+    if (lesson?.generationStatus === "generating") {
+      lesson.generationStatus = resolveEffectiveLessonStatus(lesson);
+    }
+  }
+}
+
+/**
+ * Whether a lesson contains manually authored content (or a video URL) without
+ * an AI generationStatus. Explicit single-lesson regeneration must preserve its
+ * undefined status and content if the regeneration fails.
  */
 export function isAuthoredLesson(lesson: {
   generationStatus?: string | null;
@@ -92,7 +133,7 @@ export function isAuthoredLesson(lesson: {
 }): boolean {
   return (
     !lesson.generationStatus &&
-    (Boolean(lesson.content?.trim()) || Boolean(lesson.videoUrl?.trim()))
+    (hasSavedLessonContent(lesson) || Boolean(lesson.videoUrl?.trim()))
   );
 }
 
@@ -128,24 +169,24 @@ export function availableLessonClaimFilter(now = Date.now()) {
 }
 
 /**
- * Shared atomic reservation filter for modules. Excludes modules with an active
- * generation reservation lease while allowing crashed reservations past the lease
- * deadline to be reclaimed.
+ * Shared atomic reservation filter for modules using dedicated reservation fields
+ * (independent of updatedAt). A module is available if it has no reservation id
+ * or its reservation expiry has passed.
  */
-export function availableModuleGenerationFilter(now = Date.now()) {
+export function availableModuleReservationFilter(now = Date.now()) {
   return {
     $or: [
-      { contentStatus: { $ne: "generating" } },
-      { updatedAt: { $lte: new Date(now - MODULE_GENERATION_LEASE_MS) } },
+      { generationReservationId: null },
+      { generationReservationExpiresAt: { $lte: new Date(now) } },
     ],
   };
 }
 
 /**
- * Whether a lesson in a module should be generated (or retried) by bulk module
- * generation. Excludes completed lessons, video/file lessons, authored lessons
- * (real content or videoUrl without generationStatus), actively generating
- * lessons, and lessons with an active resource refresh.
+ * Single shared predicate for bulk generation (counting, billing, and claiming):
+ * A lesson is pending iff it is a text lesson with NO saved non-blank content
+ * (and no videoUrl), no active generation lease, and no active resource refresh —
+ * regardless of its generationStatus.
  */
 export function isLessonPendingGeneration(
   lesson: {
@@ -161,34 +202,24 @@ export function isLessonPendingGeneration(
   if (lesson.contentType === "video" || lesson.contentType === "file") {
     return false;
   }
-  if (lesson.generationStatus === "completed") return false;
-  if (isAuthoredLesson(lesson)) return false;
+  if (hasSavedLessonContent(lesson) || Boolean(lesson.videoUrl?.trim())) {
+    return false;
+  }
   if (isLessonGenerationActive(lesson, now)) return false;
   if (isResourceRefreshActive(lesson, now)) return false;
   return true;
 }
 
 /**
- * MongoDB filter matching lessons that `isLessonPendingGeneration` considers pending.
- * Used identically by credit calculation routes and the module generation worker.
+ * MongoDB filter matching `isLessonPendingGeneration` identically across
+ * credit calculation routes and the module generation worker.
  */
 export function pendingLessonGenerationFilter(now = Date.now()) {
   return {
     contentType: { $nin: ["video", "file"] },
-    $and: [
-      { generationStatus: { $ne: "completed" } },
-      {
-        $or: [
-          { generationStatus: { $in: ["skeleton", "failed", "generating"] } },
-          {
-            generationStatus: null,
-            content: { $not: /\S/ },
-            videoUrl: { $not: /\S/ },
-          },
-        ],
-      },
-      ...availableLessonClaimFilter(now).$and,
-    ],
+    content: { $not: /\S/ },
+    videoUrl: { $not: /\S/ },
+    ...availableLessonClaimFilter(now),
   };
 }
 
@@ -203,6 +234,31 @@ export function wasLessonPreviouslyCompleted(lesson: {
 }): boolean {
   if (lesson.generationStatus === "completed") return true;
   return (
-    lesson.generationStatus === "generating" && Boolean(lesson.content?.trim())
+    lesson.generationStatus === "generating" && hasSavedLessonContent(lesson)
   );
+}
+
+/**
+ * Runs a queued AI provider call under a deadline shorter than the lesson lease,
+ * aborting its AbortSignal and rejecting cleanly before the lease can expire.
+ */
+export async function withLessonGenerationDeadline<T>(
+  fn: (signal: AbortSignal) => Promise<T>,
+  timeoutMs = LESSON_STREAM_TIMEOUT_MS
+): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadlinePromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      const timeoutError = new Error("Lesson generation timed out");
+      controller.abort(timeoutError);
+      reject(timeoutError);
+    }, timeoutMs);
+  });
+
+  try {
+    return await Promise.race([fn(controller.signal), deadlinePromise]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }

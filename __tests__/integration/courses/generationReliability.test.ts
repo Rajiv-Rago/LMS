@@ -12,7 +12,6 @@ import AIUsage from "@/lib/models/AIUsage";
 import {
   LESSON_GENERATION_LEASE_MS,
   LESSON_STREAM_TIMEOUT_MS,
-  MODULE_GENERATION_LEASE_MS,
 } from "@/lib/utils/lessonGeneration";
 import {
   calculateModuleStatus,
@@ -794,10 +793,10 @@ describe("Module and course-wide generation credit charging (Requirement 3)", ()
       {
         $set: {
           contentStatus: "generating",
-          updatedAt: new Date(Date.now() - MODULE_GENERATION_LEASE_MS - 1000),
+          generationReservationId: "crashed-job",
+          generationReservationExpiresAt: new Date(Date.now() - 1000),
         },
-      },
-      { timestamps: false }
+      }
     );
 
     const res = await generateModulePOST(

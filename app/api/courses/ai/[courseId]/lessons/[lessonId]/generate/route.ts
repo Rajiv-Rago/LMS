@@ -237,8 +237,11 @@ export async function POST(
           }
         };
 
+        const streamAbort = new AbortController();
+
         const onAbort = () => {
           closed = true;
+          streamAbort.abort();
           void releaseClaim().catch(() => {});
           try {
             controller.close();
@@ -259,6 +262,7 @@ export async function POST(
               correlationId,
             });
             closed = true;
+            streamAbort.abort(new Error("Lesson generation timed out"));
             await releaseClaim().catch(() => {});
             try {
               controller.close();
@@ -291,6 +295,7 @@ export async function POST(
             feedback: validation.data.feedback || undefined,
             previousContent: validation.data.feedback ? previousLesson.content : undefined,
             tier: (reqTier as AITier) || undefined,
+            signal: streamAbort.signal,
           }, course.references ?? []);
 
           for await (const event of generator) {

@@ -8,6 +8,7 @@ import { validateObjectId } from "@/lib/utils/validateObjectId";
 import { captureException } from "@/lib/logger";
 import * as cache from "@/lib/cache";
 import { NON_EDITOR_LESSON_SELECT } from "../lessonVisibility";
+import { applyEffectiveLessonStatus } from "@/lib/utils/lessonGeneration";
 
 const updateModuleSchema = z.object({
   title: z.string().min(1).max(200).optional(),
@@ -65,8 +66,11 @@ export async function GET(
       return NextResponse.json({ error: "Module not found" }, { status: 404 });
     }
 
+    const moduleObj = moduleDoc.toJSON();
+    applyEffectiveLessonStatus(moduleObj.lessons);
+
     return NextResponse.json({
-      module: moduleDoc,
+      module: moduleObj,
       permissions: {
         canEdit: perms.canEdit,
       },

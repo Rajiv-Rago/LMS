@@ -20,16 +20,17 @@ it('clears recommendations and citations tied to the previous lesson format', as
   expect((await PATCH(request(), params)).status).toBe(200);
   expect(lesson).toEqual(expect.objectContaining({ sources: [], learningResources: [], keyTakeaways: [] }));
 });
-it('reports an expired generation as failed without modifying its content', async () => {
+it('reports an expired generation with saved content as completed without modifying its content', async () => {
   const stored = { isPublished: true, generationStatus: 'generating', content: 'Previous content', updatedAt: new Date(Date.now() - 240000) };
   (Lesson.findOne as jest.Mock).mockResolvedValue({ ...stored, toObject: () => stored });
   const response = await GET(new NextRequest('http://localhost/api/lesson'), params);
-  expect((await response.json()).lesson).toEqual(expect.objectContaining({ generationStatus: 'failed', content: 'Previous content' }));
+  expect((await response.json()).lesson).toEqual(expect.objectContaining({ generationStatus: 'completed', content: 'Previous content' }));
 });
 it('allows an editor to replace a lesson after a generation lease expires', async () => {
   const lesson = { contentType: 'text', generationStatus: 'generating', updatedAt: new Date(Date.now() - 240000), save: jest.fn() };
   (Lesson.findOne as jest.Mock).mockResolvedValue(lesson);
   expect((await PATCH(request(), params)).status).toBe(200);
   expect(lesson.save).toHaveBeenCalled();
-  expect(lesson.generationStatus).toBe('failed');
+  // The request saves non-blank content, which completes the lesson.
+  expect(lesson.generationStatus).toBe('completed');
 });

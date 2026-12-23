@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import { fireEvent, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import FileUploader from "./FileUploader";
 
 class MockXMLHttpRequest {
@@ -136,6 +136,30 @@ describe("FileUploader", () => {
     expect(sent).toEqual(["a.txt", "b.txt"]);
     expect(onUploadComplete).toHaveBeenCalledTimes(1);
     send.mockRestore();
+  });
+
+  it("stays busy until the file list has refreshed", async () => {
+    let finishRefresh = () => {};
+    const onUploadingChange = jest.fn();
+    const { container } = render(
+      <FileUploader
+        courseId="course-1"
+        assignmentId="assign-1"
+        maxFiles={5}
+        maxFileSize={4 * 1024 * 1024}
+        currentFileCount={0}
+        onUploadComplete={() => new Promise<void>((resolve) => (finishRefresh = resolve))}
+        onUploadingChange={onUploadingChange}
+      />
+    );
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(input, { target: { files: [new File(["x"], "a.txt")] } });
+    });
+
+    expect(onUploadingChange.mock.calls).toEqual([[true]]);
+    await act(async () => finishRefresh());
+    expect(onUploadingChange.mock.calls).toEqual([[true], [false]]);
   });
 
   it("rejects extensionless files when allowedFileTypes is configured", () => {

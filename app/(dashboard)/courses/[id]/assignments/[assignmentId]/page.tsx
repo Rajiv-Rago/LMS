@@ -86,6 +86,7 @@ export default function AssignmentDetailPage({
   const [permissions, setPermissions] = useState<Permissions | null>(null);
   const [accessState, setAccessState] = useState<CourseAccessState | null>(null);
   const [loading, setLoading] = useState(true);
+  const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [formData, setFormData] = useState({
     content: "",
@@ -431,11 +432,12 @@ export default function AssignmentDetailPage({
                     maxFileSize={maxUploadBytes}
                     allowedFileTypes={assignment.projectSettings?.allowedFileTypes}
                     currentFileCount={submission?.files?.length || 0}
-                    onUploadComplete={() => {
+                    onUploadingChange={setUploading}
+                    onUploadComplete={async () => {
                       // Refetch to update file list
-                      fetch(`/api/courses/${id}/assignments/${assignmentId}`)
-                        .then((res) => res.json())
-                        .then((data) => setSubmission(data.submission));
+                      const res = await fetch(`/api/courses/${id}/assignments/${assignmentId}`);
+                      if (!res.ok) throw new Error("Refresh failed");
+                      setSubmission((await res.json()).submission);
                     }}
                   />
                 )}
@@ -444,9 +446,9 @@ export default function AssignmentDetailPage({
                   <div className="flex gap-2 pt-4 border-t border-zinc-200 dark:border-zinc-700">
                     <Button
                       onClick={() => handleSubmit(false)}
-                      disabled={submitting}
+                      disabled={submitting || uploading}
                     >
-                      {submitting ? "Submitting..." : "Submit Project"}
+                      {submitting ? "Submitting..." : uploading ? "Uploading files..." : "Submit Project"}
                     </Button>
                   </div>
                 )}

@@ -10,7 +10,9 @@ interface FileUploaderProps {
   maxFileSize: number;
   allowedFileTypes?: string[];
   currentFileCount: number;
-  onUploadComplete: () => void;
+  /** Refreshes the file list. The upload counts as busy until it settles. */
+  onUploadComplete: () => void | Promise<void>;
+  onUploadingChange?: (uploading: boolean) => void;
   disabled?: boolean;
 }
 
@@ -22,6 +24,7 @@ export default function FileUploader({
   allowedFileTypes,
   currentFileCount,
   onUploadComplete,
+  onUploadingChange,
   disabled = false,
 }: FileUploaderProps) {
   const [isDragging, setIsDragging] = useState(false);
@@ -67,6 +70,7 @@ export default function FileUploader({
 
     setError(null);
     setUploading(true);
+    onUploadingChange?.(true);
     setProgress(0);
 
     const totalBytes = files.reduce((sum, file) => sum + file.size, 0) || 1;
@@ -92,9 +96,16 @@ export default function FileUploader({
           : message
       );
     } finally {
+      if (uploaded > 0) {
+        try {
+          await onUploadComplete();
+        } catch {
+          setError("Your files were uploaded, but the list couldn't be refreshed. Reload the page.");
+        }
+      }
       setUploading(false);
       setProgress(0);
-      if (uploaded > 0) onUploadComplete();
+      onUploadingChange?.(false);
     }
   };
 

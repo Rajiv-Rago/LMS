@@ -117,7 +117,7 @@ function DashboardContent() {
           if (tier !== "free") setCourseLimit(Infinity);
         }
       } catch {
-        // Handled by error boundary
+        setIncomplete(true);
       } finally {
         setLoading(false);
       }

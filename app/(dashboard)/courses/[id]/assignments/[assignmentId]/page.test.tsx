@@ -11,7 +11,16 @@ jest.mock("next/navigation", () => ({
 }));
 
 jest.mock("@/components/project", () => ({
-  FileUploader: () => null,
+  FileUploader: ({
+    onUploadingChange,
+  }: {
+    onUploadingChange: (uploading: boolean) => void;
+  }) => (
+    <>
+      <button onClick={() => onUploadingChange(true)}>start upload</button>
+      <button onClick={() => onUploadingChange(false)}>end upload</button>
+    </>
+  ),
   FileList: () => null,
   InstructionsViewer: () => null,
 }));
@@ -80,6 +89,39 @@ describe("Assignment page submit payload", () => {
     );
 
     expect(body).toEqual({ status: "submitted" });
+  });
+
+  it("blocks submitting a project while its files are uploading", async () => {
+    global.fetch = jest.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        assignment: {
+          _id: "a1",
+          title: "Work",
+          description: "",
+          dueDate: "2030-01-01",
+          points: 10,
+          isPublished: true,
+          assignmentType: "project",
+        },
+        submission: { _id: "s1", status: "draft", files: [{ id: "f1" }] },
+        permissions: { canEdit: false, canSubmit: true, canGrade: false },
+      }),
+    })) as unknown as typeof fetch;
+    await act(async () => {
+      render(
+        <Suspense fallback={null}>
+          <AssignmentDetailPage
+            params={Promise.resolve({ id: "c1", assignmentId: "a1" })}
+          />
+        </Suspense>
+      );
+    });
+
+    fireEvent.click(screen.getByText("start upload"));
+    expect(screen.getByRole("button", { name: "Uploading files..." })).toBeDisabled();
+    fireEvent.click(screen.getByText("end upload"));
+    expect(screen.getByRole("button", { name: "Submit Project" })).toBeEnabled();
   });
 
   it("omits the url from a text answer", async () => {

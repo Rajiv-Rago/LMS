@@ -1,4 +1,10 @@
-import { IAssignment, ISubmission, IQuizQuestion, IQuizAnswer, IQuizAttempt } from "@/lib/models";
+import type {
+  IAssignment,
+  ISubmission,
+  IQuizQuestion,
+  IQuizAnswer,
+  IQuizAttempt,
+} from "@/lib/models";
 
 interface GradeQuizResult {
   answers: IQuizAnswer[];
@@ -91,7 +97,7 @@ export function getRemainingTime(
   const elapsedSeconds = (now.getTime() - startTime.getTime()) / 1000;
   const totalSeconds = timeLimitMinutes * 60;
 
-  return Math.max(0, Math.floor(totalSeconds - elapsedSeconds));
+  return Math.max(0, Math.ceil(totalSeconds - elapsedSeconds));
 }
 
 /**
@@ -105,6 +111,161 @@ export function shuffleArray<T>(array: T[]): T[] {
     [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
   }
   return shuffled;
+}
+
+export function quizQuestionPoints(
+  assignment: { questions?: Array<Pick<IQuizQuestion, "points">> } | null | undefined
+): number {
+  return assignment?.questions?.reduce((sum, question) => sum + question.points, 0) ?? 0;
+}
+
+export function assignmentScore(raw: number, total: number, points: number): number {
+  if (total <= 0) return 0;
+  // Capped: questions removed after an attempt can leave raw above the total
+  return Math.min(points, Math.round((raw / total) * points * 100) / 100);
+}
+
+export function savedAnswers(attempt: Pick<IQuizAttempt, "draft">): Record<string, number> {
+  return Object.fromEntries(
+    (attempt.draft ?? []).map((a) => [a.questionId, a.selectedAnswer])
+  );
+}
+
+export function quizBestScore(
+  submission: Pick<ISubmission, "bestScore" | "quizAttempts">
+): number | undefined {
+  if (submission.bestScore != null) return submission.bestScore;
+  const completed = submission.quizAttempts?.filter((attempt) => attempt.completedAt);
+  return completed?.length ? getBestScore(completed) : undefined;
+}
+
+/**
+ * Compute the display grade for a submission scaled to assignment.points.
+ *
+ * - Newly graded quiz submissions store the scaled grade directly and set
+ *   `gradeScaled: true`, so they are returned as-is without ever re-scaling.
+ * - Instructor manual overrides set `gradedBy` and are always returned as-is.
+ * - Legacy pre-scaling production quiz submissions lack `gradeScaled` and
+ *   `gradedBy` and stored raw question points equal to `quizBestScore`; those
+ *   are scaled on read without mutating the database.
+ *
+ * The test is on the submission's quiz attempts, not the assignment's current
+ * type, so grades survive a quiz being converted to another type. Legacy grades
+ * are scaled against the current questions; the original total was not stored.
+ */
+export function displayedGrade(
+  submission: Pick<
+    ISubmission,
+    "grade" | "gradedBy" | "gradeScaled" | "bestScore" | "quizAttempts"
+  >,
+  assignment:
+    | {
+        points?: number;
+        questions?: Array<Pick<IQuizQuestion, "points">>;
+      }
+    | null
+    | undefined
+): number | undefined {
+  const { grade, gradedBy, gradeScaled } = submission;
+  if (
+    !assignment ||
+    assignment.points === undefined ||
+    gradedBy ||
+    gradeScaled ||
+    grade == null ||
+    grade !== quizBestScore(submission)
+  ) {
+    return grade;
+  }
+  const total = quizQuestionPoints(assignment);
+  return total ? assignmentScore(grade, total, assignment.points) : grade;
+}
+
+export function finishQuiz(
+  submission: Pick<
+    ISubmission,
+    | "quizAttempts"
+    | "grade"
+    | "gradeScaled"
+    | "status"
+    | "gradedBy"
+    | "bestScore"
+    | "submittedAt"
+    | "gradedAt"
+  >,
+  assignment: Pick<IAssignment, "questions" | "points">,
+  attempt: IQuizAttempt,
+  answers = savedAnswers(attempt)
+): GradeQuizResult {
+  const result = gradeQuiz(assignment.questions ?? [], answers);
+  attempt.answers = result.answers;
+  attempt.score = result.score;
+  attempt.completedAt = new Date();
+  attempt.draft = undefined;
+  attempt.draftRevision = undefined;
+  submission.bestScore = getBestScore(submission.quizAttempts ?? []);
+  if (!submission.gradedBy) {
+    submission.grade = assignmentScore(
+      submission.bestScore,
+      result.totalPoints,
+      assignment.points
+    );
+    submission.gradeScaled = true;
+    submission.gradedAt = attempt.completedAt;
+  }
+  submission.status = "graded";
+  submission.submittedAt = attempt.completedAt;
+  return result;
+}
+
+export function expiredAttempt(
+  submission: Pick<ISubmission, "quizAttempts">,
+  assignment: Pick<IAssignment, "quizSettings">
+): IQuizAttempt | undefined {
+  const attempt = submission.quizAttempts?.at(-1);
+  if (
+    !attempt ||
+    attempt.completedAt ||
+    isAttemptValid(attempt.startedAt, assignment.quizSettings?.timeLimit)
+  ) {
+    return undefined;
+  }
+  return attempt;
+}
+
+export async function finalizeExpiredQuiz<T extends ISubmission>(
+  submission: T,
+  assignment: Pick<IAssignment, "questions" | "points" | "quizSettings">,
+  reload?: () => Promise<T | null>
+): Promise<T> {
+  let current: T = submission;
+  for (let retries = 0; ; retries++) {
+    const attempt = expiredAttempt(current, assignment);
+    if (!attempt) return current;
+    finishQuiz(current, assignment, attempt);
+    try {
+      await current.save();
+      return current;
+    } catch (error) {
+      if (
+        !(error instanceof Error) ||
+        error.name !== "VersionError" ||
+        retries >= 5
+      ) {
+        throw error;
+      }
+      const model = current.constructor as {
+        findById?: (id: unknown) => Promise<T | null>;
+      };
+      const fresh = reload
+        ? await reload()
+        : typeof model?.findById === "function"
+          ? await model.findById(current._id)
+          : null;
+      if (!fresh) return current;
+      current = fresh;
+    }
+  }
 }
 
 export interface StudentQuizQuestion {
@@ -133,24 +294,38 @@ type QuizAssignmentSummary = Pick<
   "assignmentType" | "quizSettings"
 > & {
   isPublished?: boolean;
+  points?: number;
+  questions?: Array<Pick<IQuizQuestion, "points">>;
 };
 
 /**
- * Strip per-question quiz results (answers, isCorrect, pointsEarned) from a
- * submission for non-editors when showCorrectAnswers is disabled or unavailable.
- * Editors (canEdit === true) always receive the full submission.
+ * Strip draft answers/revisions and (when showCorrectAnswers is disabled or
+ * unavailable) per-question quiz results from a submission for non-editors,
+ * and scale legacy raw quiz grades on read.
+ * Editors (canEdit === true) receive the full submission (with scaled grade).
  */
 export function sanitizeSubmissionForViewer<
-  T extends Pick<ISubmission, "quizAttempts"> & {
-    toObject?: () => Record<string, unknown>;
-  }
+  T extends Pick<ISubmission, "quizAttempts"> &
+    Partial<
+      Pick<ISubmission, "grade" | "gradedBy" | "gradeScaled" | "bestScore">
+    > & {
+      toObject?: () => Record<string, unknown>;
+    }
 >(
   submission: T,
   assignment: QuizAssignmentSummary | null | undefined,
   canEdit: boolean
 ): T | Record<string, unknown> {
+  const grade = displayedGrade(submission, assignment);
+  const gradeChanged = grade !== submission.grade;
+
+  const toPlain = () =>
+    typeof submission.toObject === "function"
+      ? submission.toObject()
+      : { ...submission };
+
   if (canEdit) {
-    return submission;
+    return gradeChanged ? { ...toPlain(), grade } : submission;
   }
 
   const hasQuizAttempts = Boolean(submission.quizAttempts?.length);
@@ -166,18 +341,35 @@ export function sanitizeSubmissionForViewer<
     Boolean(assignment.quizSettings?.showCorrectAnswers);
 
   if (canShowAnswers) {
-    return submission;
+    const hasDraftFields = Boolean(
+      submission.quizAttempts?.some(
+        (attempt) =>
+          attempt.draft !== undefined || attempt.draftRevision !== undefined
+      )
+    );
+    if (!hasDraftFields && !gradeChanged) {
+      return submission;
+    }
+    const data = toPlain();
+    const rawAttempts = data.quizAttempts as IQuizAttempt[] | undefined;
+    return {
+      ...data,
+      ...(gradeChanged ? { grade } : {}),
+      quizAttempts: rawAttempts?.map((attempt) => {
+        const { draft: _draft, draftRevision: _rev, ...rest } = attempt;
+        void _draft;
+        void _rev;
+        return rest;
+      }),
+    };
   }
 
-  const data =
-    typeof submission.toObject === "function"
-      ? submission.toObject()
-      : { ...submission };
-
+  const data = toPlain();
   const rawAttempts = data.quizAttempts as IQuizAttempt[] | undefined;
 
   return {
     ...data,
+    ...(gradeChanged ? { grade } : {}),
     quizAttempts: rawAttempts?.map((attempt) => ({
       attemptNumber: attempt.attemptNumber,
       score: attempt.score,

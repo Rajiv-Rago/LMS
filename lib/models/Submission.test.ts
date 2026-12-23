@@ -181,4 +181,75 @@ describe("Submission Model", () => {
       expect(submission.files![0].size).toBe(1024);
     });
   });
+
+  describe("optimistic concurrency on Mongoose 8", () => {
+    it("throws VersionError when two concurrent quizAttempts saves collide", async () => {
+      const created = await Submission.create({
+        ...validSubmission,
+        quizAttempts: [
+          {
+            attemptNumber: 1,
+            draftRevision: 1,
+            draft: [{ questionId: "q1", selectedAnswer: 0 }],
+            answers: [],
+            score: 0,
+            startedAt: new Date(),
+          },
+        ],
+      });
+
+      const docA = await Submission.findById(created._id);
+      const docB = await Submission.findById(created._id);
+      expect(docA!.__v).toBe(0);
+      expect(docB!.__v).toBe(0);
+
+      docA!.quizAttempts![0].draftRevision = 2;
+      docA!.quizAttempts![0].draft = [{ questionId: "q1", selectedAnswer: 1 }];
+      await docA!.save();
+
+      docB!.quizAttempts![0].draftRevision = 3;
+      docB!.quizAttempts![0].draft = [{ questionId: "q1", selectedAnswer: 2 }];
+      await expect(docB!.save()).rejects.toMatchObject({ name: "VersionError" });
+
+      const stored = await Submission.findById(created._id);
+      expect(stored!.__v).toBe(1);
+      expect(stored!.quizAttempts![0].draftRevision).toBe(2);
+      expect(stored!.toObject().quizAttempts![0].draft).toEqual([
+        { questionId: "q1", selectedAnswer: 1 },
+      ]);
+    });
+
+    it("throws VersionError when manual grading and quiz auto-grading save concurrently", async () => {
+      const created = await Submission.create({
+        ...validSubmission,
+        quizAttempts: [
+          {
+            attemptNumber: 1,
+            answers: [],
+            score: 0,
+            startedAt: new Date(),
+          },
+        ],
+      });
+
+      const teacherDoc = await Submission.findById(created._id);
+      const quizDoc = await Submission.findById(created._id);
+      const graderId = new mongoose.Types.ObjectId();
+
+      teacherDoc!.grade = 95;
+      teacherDoc!.gradedBy = graderId;
+      teacherDoc!.status = "graded";
+      await teacherDoc!.save();
+
+      quizDoc!.quizAttempts![0].completedAt = new Date();
+      quizDoc!.quizAttempts![0].score = 10;
+      quizDoc!.grade = 50;
+      quizDoc!.gradeScaled = true;
+      await expect(quizDoc!.save()).rejects.toMatchObject({ name: "VersionError" });
+
+      const stored = await Submission.findById(created._id);
+      expect(stored!.grade).toBe(95);
+      expect(stored!.gradedBy!.toString()).toBe(graderId.toString());
+    });
+  });
 });

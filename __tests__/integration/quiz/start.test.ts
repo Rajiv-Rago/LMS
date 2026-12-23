@@ -288,16 +288,17 @@ describe("POST /api/courses/[id]/assignments/[assignmentId]/quiz/start", () => {
     expect(submission!.quizAttempts).toHaveLength(1);
   });
 
-  it("auto-closes expired attempt and starts fresh", async () => {
+  it("auto-closes expired attempt by grading saved draft (not zeroing) and starts fresh", async () => {
     const { user: teacher } = await createTestUser({ role: "user" });
     const { user: student, token: studentToken } = await createTestUser({ role: "user" });
     const { course } = await createTestCourse(teacher._id, { isPublished: true });
     await createTestEnrollment(course._id, student._id);
     const { assignment } = await createTestQuizAssignment(course._id, {
+      points: 90,
       quizSettings: { timeLimit: 1, shuffleQuestions: false, showCorrectAnswers: true },
     });
 
-    // Create an expired attempt (started 2 minutes ago with 1 min time limit)
+    // Create an expired attempt with 2 of 3 questions answered correctly in draft (20/30 raw -> 60/90 scaled)
     await Submission.create({
       assignment: assignment._id,
       student: student._id,
@@ -305,6 +306,11 @@ describe("POST /api/courses/[id]/assignments/[assignmentId]/quiz/start", () => {
       quizAttempts: [
         {
           attemptNumber: 1,
+          draftRevision: 2,
+          draft: [
+            { questionId: "q1", selectedAnswer: 1 },
+            { questionId: "q2", selectedAnswer: 1 },
+          ],
           answers: [],
           score: 0,
           startedAt: new Date(Date.now() - 2 * 60 * 1000),
@@ -324,18 +330,118 @@ describe("POST /api/courses/[id]/assignments/[assignmentId]/quiz/start", () => {
       }),
     });
     const { status, data } = await parseResponse<{
-      attempt: { attemptNumber: number };
+      attempt: { attemptNumber: number; draftRevision: number };
+      answers: Record<string, number>;
     }>(response);
 
     expect(status).toBe(200);
     expect(data.attempt.attemptNumber).toBe(2);
+    expect(data.attempt.draftRevision).toBe(0);
+    expect(data.answers).toEqual({});
 
-    // Verify expired attempt was auto-closed
+    // Verify expired attempt was graded from saved draft and scaled to assignment.points
     const submission = await Submission.findOne({
       assignment: assignment._id,
       student: student._id,
     });
     expect(submission!.quizAttempts).toHaveLength(2);
     expect(submission!.quizAttempts![0].completedAt).toBeTruthy();
+    expect(submission!.quizAttempts![0].score).toBe(20);
+    expect(submission!.quizAttempts![0].draft).toBeUndefined();
+    expect(submission!.bestScore).toBe(20);
+    expect(submission!.grade).toBe(60);
+    expect(submission!.gradeScaled).toBe(true);
+    expect(submission!.status).toBe("graded");
+  });
+
+  it("rejects non-enrolled course owner from taking the quiz as a student", async () => {
+    const { user: teacher } = await createTestUser({ role: "user" });
+    const { user: owner, token: ownerToken } = await createTestUser({ role: "user" });
+    const { course } = await createTestCourse(teacher._id, {
+      isPublished: true,
+      owner: owner._id,
+    });
+    const { assignment } = await createTestQuizAssignment(course._id);
+
+    const res = await POST(
+      buildRequest(
+        "POST",
+        `/api/courses/${course._id}/assignments/${assignment._id}/quiz/start`,
+        { token: ownerToken }
+      ),
+      {
+        params: Promise.resolve({
+          id: course._id.toString(),
+          assignmentId: assignment._id.toString(),
+        }),
+      }
+    );
+    expect((await parseResponse(res)).status).toBe(403);
+  });
+
+  it("handles concurrent start requests without creating duplicate attempts or failing", async () => {
+    await Submission.init();
+    const { user: teacher } = await createTestUser({ role: "user" });
+    const { user: student, token: studentToken } = await createTestUser({ role: "user" });
+    const { course } = await createTestCourse(teacher._id, { isPublished: true });
+    await createTestEnrollment(course._id, student._id);
+    const { assignment } = await createTestQuizAssignment(course._id);
+    const params = Promise.resolve({
+      id: course._id.toString(),
+      assignmentId: assignment._id.toString(),
+    });
+
+    // Concurrent first start (no prior Submission doc)
+    const firstResults = await Promise.all(
+      [0, 1, 2].map(() =>
+        POST(
+          buildRequest(
+            "POST",
+            `/api/courses/${course._id}/assignments/${assignment._id}/quiz/start`,
+            { token: studentToken }
+          ),
+          { params }
+        ).then((r) => parseResponse<{ attempt: { attemptNumber: number } }>(r))
+      )
+    );
+
+    for (const r of firstResults) {
+      expect(r.status).toBe(200);
+      expect(r.data.attempt.attemptNumber).toBe(1);
+    }
+
+    const afterFirst = await Submission.findOne({
+      assignment: assignment._id,
+      student: student._id,
+    });
+    expect(afterFirst!.quizAttempts).toHaveLength(1);
+
+    // Mark attempt 1 completed, then fire concurrent start for attempt 2
+    afterFirst!.quizAttempts![0].completedAt = new Date();
+    await afterFirst!.save();
+
+    const secondResults = await Promise.all(
+      [0, 1, 2].map(() =>
+        POST(
+          buildRequest(
+            "POST",
+            `/api/courses/${course._id}/assignments/${assignment._id}/quiz/start`,
+            { token: studentToken }
+          ),
+          { params }
+        ).then((r) => parseResponse<{ attempt: { attemptNumber: number } }>(r))
+      )
+    );
+
+    for (const r of secondResults) {
+      expect(r.status).toBe(200);
+      expect(r.data.attempt.attemptNumber).toBe(2);
+    }
+
+    const afterSecond = await Submission.findOne({
+      assignment: assignment._id,
+      student: student._id,
+    });
+    expect(afterSecond!.quizAttempts).toHaveLength(2);
   });
 });

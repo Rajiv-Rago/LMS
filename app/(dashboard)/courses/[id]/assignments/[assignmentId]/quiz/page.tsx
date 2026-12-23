@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState, useCallback, use } from "react";
+import { useEffect, useRef, useState, useCallback, use } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import { quizQueue } from "@/lib/utils/quizQueue";
 import { QuestionCard, QuizTimer, QuizResults } from "@/components/quiz";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useQuizTutorVisibility } from "@/components/tutor/FloatingTutor";
@@ -16,6 +17,7 @@ interface Question {
 }
 
 interface QuizAttempt {
+  draftRevision?: number;
   attemptNumber: number;
   startedAt: string;
   remainingTime: number | null;
@@ -125,6 +127,9 @@ export default function QuizPage({
     fetchQuizInfo();
   }, [id, assignmentId, router]);
 
+  const enqueue = useRef(quizQueue());
+  const finishing = useRef(false);
+
   // Start or continue quiz
   const startQuiz = useCallback(async () => {
     setLoading(true);
@@ -142,10 +147,12 @@ export default function QuizPage({
       }
 
       const data = await res.json();
+      finishing.current = false;
+      enqueue.current = quizQueue(data.attempt.draftRevision ?? 0);
       setHasActiveAttempt(true);
       setCurrentAttempt(data.attempt);
       setQuestions(data.questions);
-      setAnswers({});
+      setAnswers(data.answers ?? {});
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to start quiz");
     } finally {
@@ -153,41 +160,85 @@ export default function QuizPage({
     }
   }, [id, assignmentId]);
 
-  // Submit quiz
-  const submitQuiz = useCallback(async () => {
-    setSubmitting(true);
-    setError(null);
+  const sendAnswers = useCallback(
+    (
+      action: "save" | "submit",
+      snapshot: Record<string, number>,
+      expired = false
+    ) => {
+      if (!currentAttempt || finishing.current) return;
+      if (action === "submit") {
+        finishing.current = true;
+        setSubmitting(true);
+      }
+      void enqueue.current(
+        expired ? "expire" : action,
+        async (current, revision, resync) => {
+          try {
+            const post = (draftRevision: number) =>
+              fetch(
+                `/api/courses/${id}/assignments/${assignmentId}/quiz/${action}`,
+                {
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/json",
+                    "X-Requested-With": "XMLHttpRequest",
+                  },
+                  body: JSON.stringify({
+                    draftRevision,
+                    answers: snapshot,
+                    attemptNumber: currentAttempt.attemptNumber,
+                  }),
+                  signal: AbortSignal.timeout(10000),
+                }
+              );
 
-    try {
-      const res = await fetch(
-        `/api/courses/${id}/assignments/${assignmentId}/quiz/submit`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
-          body: JSON.stringify({ answers }),
+            let res = await post(revision);
+            let data = await res.json();
+            if (action === "save" && res.status === 409) {
+              const retry = resync(data.draftRevision);
+              if (retry !== undefined) {
+                res = await post(retry);
+                data = await res.json();
+              }
+            }
+            if (!res.ok) throw new Error(data.error || "Request failed");
+            if (!current()) return;
+            setError(null);
+            if (action === "submit") {
+              setResult(data);
+              setCurrentAttempt(null);
+              setHasActiveAttempt(false);
+            }
+          } catch {
+            if (!current()) return;
+            setError(
+              action === "save"
+                ? "Answers not saved. Check your connection."
+                : "Could not submit. Please retry."
+            );
+          } finally {
+            if (action === "submit") {
+              finishing.current = false;
+              setSubmitting(false);
+            }
+          }
         }
       );
+    },
+    [id, assignmentId, currentAttempt]
+  );
 
-      if (!res.ok) {
-        const data = await res.json();
-        throw new Error(data.error || "Failed to submit quiz");
-      }
-
-      const data = await res.json();
-      setResult(data);
-      setCurrentAttempt(null);
-      setHasActiveAttempt(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to submit quiz");
-    } finally {
-      setSubmitting(false);
-    }
-  }, [id, assignmentId, answers]);
+  // Submit quiz
+  const submitQuiz = useCallback(
+    () => sendAnswers("submit", answers),
+    [sendAnswers, answers]
+  );
 
   // Handle time up
   const handleTimeUp = useCallback(() => {
-    submitQuiz();
-  }, [submitQuiz]);
+    sendAnswers("submit", answers, true);
+  }, [sendAnswers, answers]);
 
   // Handle retake
   const handleRetake = () => {
@@ -264,9 +315,19 @@ export default function QuizPage({
         {/* Timer */}
         {currentAttempt.remainingTime !== null && (
           <QuizTimer
+            key={currentAttempt.attemptNumber}
             initialSeconds={currentAttempt.remainingTime}
             onTimeUp={handleTimeUp}
           />
+        )}
+
+        {error && (
+          <p
+            role="alert"
+            className="mb-4 rounded-lg bg-red-50 dark:bg-red-900/20 px-4 py-3 text-sm text-red-700 dark:text-red-300"
+          >
+            {error}
+          </p>
         )}
 
         {/* Progress */}
@@ -299,9 +360,13 @@ export default function QuizPage({
               options={question.options}
               points={question.points}
               selectedAnswer={answers[question.id] ?? null}
-              onAnswerSelect={(answerIndex) =>
-                setAnswers({ ...answers, [question.id]: answerIndex })
-              }
+              onAnswerSelect={(answerIndex) => {
+                // A pick made during submission would never be saved
+                if (finishing.current) return;
+                const next = { ...answers, [question.id]: answerIndex };
+                setAnswers(next);
+                sendAnswers("save", next);
+              }}
             />
           ))}
         </div>
@@ -395,7 +460,12 @@ export default function QuizPage({
             )}
 
             <Button onClick={startQuiz} className="mt-6 w-full">
-              {attempts.length === 0 ? "Start Quiz" : "Start New Attempt"}
+              {hasActiveAttempt ||
+              attempts.some((attempt) => !attempt.completedAt)
+                ? "Resume Quiz"
+                : attempts.length === 0
+                  ? "Start Quiz"
+                  : "Start New Attempt"}
             </Button>
           </div>
 
@@ -426,7 +496,10 @@ export default function QuizPage({
                         {attempt.score}/{quizInfo.points}
                       </p>
                       <p className="text-sm text-zinc-500 dark:text-zinc-400">
-                        {Math.round((attempt.score / quizInfo.points) * 100)}%
+                        {quizInfo.points > 0
+                          ? Math.round((attempt.score / quizInfo.points) * 100)
+                          : 0}
+                        %
                       </p>
                     </div>
                   </div>

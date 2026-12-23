@@ -5,6 +5,11 @@ import Enrollment from "@/lib/models/Enrollment";
 import { authenticate } from "@/lib/auth";
 import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
+import {
+  displayedGrade,
+  expiredAttempt,
+  finalizeExpiredQuiz,
+} from "@/lib/utils/quizGrader";
 import { captureException } from "@/lib/logger";
 import { parsePagination, paginationMeta } from "@/lib/utils/pagination";
 
@@ -42,7 +47,10 @@ export async function GET(
 
     await dbConnect();
 
-    const course = await Course.findById(id);
+    const course = await Course.findById(
+      id,
+      "instructor owner sharedWith accessLevel moderationRemovedAt"
+    );
 
     if (!course) {
       return NextResponse.json({ error: "Course not found" }, { status: 404 });
@@ -64,25 +72,71 @@ export async function GET(
       .skip(skip)
       .limit(limit);
 
-    const assignments = await Assignment.find({
-      course: id,
-      isPublished: true,
-    }).sort({ dueDate: 1 });
+    const assignments = await Assignment.find(
+      {
+        course: id,
+        isPublished: true,
+      },
+      "title points dueDate assignmentType quizSettings.timeLimit questions.id questions.correctAnswer questions.points"
+    ).sort({ dueDate: 1 });
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const pagedStudents = enrollments.map((e: any) => e.student).filter(Boolean);
 
-    const studentIds = pagedStudents.map((s: { _id: { toString: () => string } }) => s._id);
-    const submissions = await Submission.find({
+    const studentIds = pagedStudents.map(
+      (s: { _id: { toString: () => string } }) => s._id
+    );
+    const filter = {
       assignment: { $in: assignments.map((a) => a._id) },
       student: { $in: studentIds },
-    });
+    };
+    const fields =
+      "student assignment grade gradeScaled gradedBy status submittedAt bestScore";
+    const submissions =
+      assignments.length && studentIds.length
+        ? await Submission.find(
+            filter,
+            `${fields} quizAttempts.startedAt quizAttempts.completedAt quizAttempts.score`
+          )
+        : [];
 
-    const submissionMap = new Map<string, typeof submissions[0]>();
-    submissions.forEach((sub) => {
-      const key = `${sub.student.toString()}-${sub.assignment.toString()}`;
-      submissionMap.set(key, sub);
-    });
+    const submissionMap = new Map<string, (typeof submissions)[number]>();
+    const quizzes = new Map(
+      assignments
+        .filter((a) => a.assignmentType === "quiz")
+        .map((a) => [a._id.toString(), a])
+    );
+    const expiredIds = [];
+    for (const sub of submissions) {
+      const quiz = quizzes.get(sub.assignment.toString());
+      if (quiz && expiredAttempt(sub, quiz)) {
+        expiredIds.push(sub._id);
+      } else {
+        const key = `${sub.student.toString()}-${sub.assignment.toString()}`;
+        submissionMap.set(key, sub);
+      }
+    }
+
+    // Reload complete, versioned attempt histories only for expired quiz candidates.
+    const expired = expiredIds.length
+      ? await Submission.find(
+          { ...filter, _id: { $in: expiredIds } },
+          `${fields} quizAttempts __v`
+        )
+      : [];
+    for (const sub of expired) {
+      const quiz = quizzes.get(sub.assignment.toString());
+      const finalized = quiz
+        ? await finalizeExpiredQuiz(sub, quiz, () =>
+            Submission.findOne(
+              { ...filter, _id: sub._id },
+              `${fields} quizAttempts __v`
+            )
+          )
+        : sub;
+      const key = `${finalized.student.toString()}-${finalized.assignment.toString()}`;
+      submissionMap.set(key, finalized);
+    }
 
     const totalPossiblePoints = assignments.reduce((sum, a) => sum + a.points, 0);
 
@@ -94,13 +148,18 @@ export async function GET(
 
           return {
             assignmentId: assignment._id.toString(),
-            grade: submission?.grade ?? null,
+            grade: submission
+              ? (displayedGrade(submission, assignment) ?? null)
+              : null,
             status: submission?.status || "not_submitted",
             submittedAt: submission?.submittedAt || null,
           };
         });
 
-        const earnedPoints = grades.reduce((sum, g) => sum + (g.grade || 0), 0);
+        const earnedPoints =
+          Math.round(
+            grades.reduce((sum, g) => sum + (g.grade || 0), 0) * 100
+          ) / 100;
 
         return {
           student: {

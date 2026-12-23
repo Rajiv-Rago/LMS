@@ -173,9 +173,11 @@ export default function StudentGradesPage({
                           {submission.grade}/{assignment.points}
                         </p>
                         <p className="text-sm text-zinc-500 dark:text-zinc-400">
-                          {Math.round(
-                            ((submission.grade || 0) / assignment.points) * 100
-                          )}
+                          {assignment.points > 0
+                            ? Math.round(
+                                ((submission.grade || 0) / assignment.points) * 100
+                              )
+                            : 0}
                           %
                         </p>
                       </div>

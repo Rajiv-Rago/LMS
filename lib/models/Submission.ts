@@ -9,8 +9,15 @@ export interface IQuizAnswer {
   pointsEarned: number;
 }
 
+export interface IQuizDraftAnswer {
+  questionId: string;
+  selectedAnswer: number;
+}
+
 export interface IQuizAttempt {
   attemptNumber: number;
+  draftRevision?: number;
+  draft?: IQuizDraftAnswer[];
   answers: IQuizAnswer[];
   score: number;
   startedAt: Date;
@@ -37,6 +44,7 @@ export interface ISubmission extends Document {
   status: SubmissionStatus;
   submittedAt?: Date;
   grade?: number;
+  gradeScaled?: boolean;
   feedback?: string;
   gradedAt?: Date;
   gradedBy?: mongoose.Types.ObjectId;
@@ -65,6 +73,17 @@ const quizAnswerSchema = new mongoose.Schema(
 const quizAttemptSchema = new mongoose.Schema(
   {
     attemptNumber: { type: Number, required: true },
+    draftRevision: { type: Number },
+    draft: {
+      type: [
+        {
+          _id: false,
+          questionId: { type: String, required: true },
+          selectedAnswer: { type: Number, required: true },
+        },
+      ],
+      default: undefined,
+    },
     answers: [quizAnswerSchema],
     score: { type: Number, required: true },
     startedAt: { type: Date, required: true },
@@ -123,6 +142,9 @@ const submissionSchema = new mongoose.Schema<ISubmission, SubmissionModel>(
       type: Number,
       min: [0, "Grade cannot be negative"],
     },
+    gradeScaled: {
+      type: Boolean,
+    },
     feedback: {
       type: String,
       maxlength: [5000, "Feedback cannot exceed 5000 characters"],
@@ -149,6 +171,9 @@ const submissionSchema = new mongoose.Schema<ISubmission, SubmissionModel>(
   },
   {
     timestamps: true,
+    // Only quiz and grading writes are version-checked; file and text
+    // submissions keep their previous save behaviour.
+    optimisticConcurrency: ["quizAttempts", "grade", "gradedBy"],
   }
 );
 

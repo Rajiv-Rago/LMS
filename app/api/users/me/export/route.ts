@@ -33,7 +33,7 @@ export async function GET(request: NextRequest) {
     const assignments = assignmentIds.length
       ? await Assignment.find({ _id: { $in: assignmentIds } })
           .setOptions({ includeSoftDeleted: true })
-          .select("title assignmentType quizSettings course isPublished deletedAt")
+          .select("title assignmentType points questions.points quizSettings course isPublished deletedAt")
       : [];
     const assignmentMap = new Map(
       assignments.map((a) => [a._id.toString(), a])

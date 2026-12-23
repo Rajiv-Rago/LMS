@@ -6,6 +6,7 @@ import { authenticate, requireCsrf } from "@/lib/auth";
 import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import {
+  finalizeExpiredQuiz,
   sanitizeSubmissionForViewer,
   stripQuizQuestionAnswers,
 } from "@/lib/utils/quizGrader";
@@ -98,6 +99,10 @@ export async function GET(
         assignment: assignmentId,
         student: user.userId,
       });
+    }
+
+    if (submission && assignment.assignmentType === "quiz") {
+      submission = await finalizeExpiredQuiz(submission, assignment);
     }
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

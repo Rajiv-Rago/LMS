@@ -5,7 +5,10 @@ import { Course, Assignment, Submission } from "@/lib/models";
 import { authenticate, requireCsrf } from "@/lib/auth";
 import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
-import { sanitizeSubmissionForViewer } from "@/lib/utils/quizGrader";
+import {
+  finalizeExpiredQuiz,
+  sanitizeSubmissionForViewer,
+} from "@/lib/utils/quizGrader";
 import { captureException } from "@/lib/logger";
 import { sendNotification } from "@/lib/notifications";
 
@@ -59,14 +62,11 @@ export async function GET(
       );
     }
 
-    const submission = await Submission.findOne({
+    let submission = await Submission.findOne({
       _id: submissionId,
       assignment: assignmentId,
       ...(perms.canEdit ? {} : { student: user.userId }),
-    })
-      .populate("student", "name email")
-      .populate("assignment", "title points dueDate")
-      .populate("gradedBy", "name");
+    });
 
     if (!submission) {
       return NextResponse.json(
@@ -74,6 +74,22 @@ export async function GET(
         { status: 404 }
       );
     }
+
+    // Finalise before populating: a deleted account populates as null, which
+    // would fail validation on save or hide that a grade was set by hand.
+    if (assignment.assignmentType === "quiz") {
+      submission = await finalizeExpiredQuiz(submission, assignment);
+    }
+
+    await submission.populate([
+      { path: "student", select: "name email" },
+      { path: "assignment", select: "title points dueDate" },
+      {
+        path: "gradedBy",
+        select: "name",
+        options: { includeSoftDeleted: true },
+      },
+    ]);
 
     // student is null when that account has been deleted
     const isSubmissionOwner =

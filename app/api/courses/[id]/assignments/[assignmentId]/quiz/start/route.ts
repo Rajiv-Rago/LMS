@@ -5,8 +5,9 @@ import { authenticate, requireCsrf } from "@/lib/auth";
 import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import {
-  isAttemptValid,
+  finalizeExpiredQuiz,
   getRemainingTime,
+  savedAnswers,
   shuffleArray,
   stripQuizQuestionAnswers,
 } from "@/lib/utils/quizGrader";
@@ -66,34 +67,18 @@ export async function POST(
       );
     }
 
-    let submission = await Submission.findOne({
-      assignment: assignmentId,
-      student: user.userId,
-    });
+    for (let retries = 0; ; retries++) {
+      let submission = await Submission.findOne({
+        assignment: assignmentId,
+        student: user.userId,
+      });
 
-    const attemptNumber = submission?.quizAttempts?.length
-      ? submission.quizAttempts.length + 1
-      : 1;
+      if (submission) {
+        submission = await finalizeExpiredQuiz(submission, assignment);
+      }
 
-    // Check if there's an incomplete attempt
-    const lastAttempt = submission?.quizAttempts?.slice(-1)[0];
-    if (lastAttempt && !lastAttempt.completedAt) {
-      if (
-        assignment.quizSettings?.timeLimit &&
-        !isAttemptValid(lastAttempt.startedAt, assignment.quizSettings.timeLimit)
-      ) {
-        // Auto-close the expired attempt
-        lastAttempt.completedAt = new Date();
-        lastAttempt.score = 0;
-        lastAttempt.answers = assignment.questions?.map((q) => ({
-          questionId: q.id,
-          selectedAnswer: -1,
-          isCorrect: false,
-          pointsEarned: 0,
-        })) || [];
-        await submission?.save();
-      } else {
-        // Return the existing incomplete attempt
+      const lastAttempt = submission?.quizAttempts?.at(-1);
+      if (lastAttempt && !lastAttempt.completedAt) {
         const questions = assignment.quizSettings?.shuffleQuestions
           ? shuffleArray(assignment.questions || [])
           : assignment.questions || [];
@@ -101,7 +86,9 @@ export async function POST(
         const studentQuestions = stripQuizQuestionAnswers(questions);
 
         return NextResponse.json({
+          answers: savedAnswers(lastAttempt),
           attempt: {
+            draftRevision: lastAttempt.draftRevision ?? 0,
             attemptNumber: lastAttempt.attemptNumber,
             startedAt: lastAttempt.startedAt,
             remainingTime: getRemainingTime(
@@ -113,48 +100,70 @@ export async function POST(
           totalPoints: assignment.points,
         });
       }
-    }
 
-    // Create new attempt
-    const newAttempt = {
-      attemptNumber,
-      answers: [],
-      score: 0,
-      startedAt: new Date(),
-    };
-
-    if (!submission) {
-      submission = await Submission.create({
-        assignment: assignmentId,
-        student: user.userId,
-        status: "draft",
-        quizAttempts: [newAttempt],
-      });
-    } else {
-      submission.quizAttempts = submission.quizAttempts || [];
-      submission.quizAttempts.push(newAttempt);
-      await submission.save();
-    }
-
-    const questions = assignment.quizSettings?.shuffleQuestions
-      ? shuffleArray(assignment.questions || [])
-      : assignment.questions || [];
-
-    const studentQuestions = stripQuizQuestionAnswers(questions);
-
-    return NextResponse.json({
-      attempt: {
+      const attemptNumber = (submission?.quizAttempts?.length ?? 0) + 1;
+      const newAttempt = {
         attemptNumber,
-        startedAt: newAttempt.startedAt,
-        remainingTime: getRemainingTime(
-          newAttempt.startedAt,
-          assignment.quizSettings?.timeLimit
-        ),
-      },
-      questions: studentQuestions,
-      totalPoints: assignment.points,
-    });
+        answers: [],
+        score: 0,
+        startedAt: new Date(),
+      };
+
+      try {
+        if (!submission) {
+          submission = await Submission.create({
+            assignment: assignmentId,
+            student: user.userId,
+            status: "draft",
+            quizAttempts: [newAttempt],
+          });
+        } else {
+          submission.quizAttempts = submission.quizAttempts || [];
+          submission.quizAttempts.push(newAttempt);
+          await submission.save();
+        }
+      } catch (error) {
+        const isDuplicateKey =
+          typeof error === "object" &&
+          error !== null &&
+          "code" in error &&
+          (error as { code?: number }).code === 11000;
+        const isVersionError =
+          error instanceof Error && error.name === "VersionError";
+        if ((isDuplicateKey || isVersionError) && retries < 5) {
+          continue;
+        }
+        throw error;
+      }
+
+      const questions = assignment.quizSettings?.shuffleQuestions
+        ? shuffleArray(assignment.questions || [])
+        : assignment.questions || [];
+
+      const studentQuestions = stripQuizQuestionAnswers(questions);
+
+      return NextResponse.json({
+        answers: {},
+        attempt: {
+          draftRevision: 0,
+          attemptNumber,
+          startedAt: newAttempt.startedAt,
+          remainingTime: getRemainingTime(
+            newAttempt.startedAt,
+            assignment.quizSettings?.timeLimit
+          ),
+        },
+        questions: studentQuestions,
+        totalPoints: assignment.points,
+      });
+    }
   } catch (error) {
+    if (error instanceof Error && error.name === "VersionError") {
+      return NextResponse.json(
+        { error: "Attempt changed. Please retry." },
+        { status: 409 }
+      );
+    }
     captureException(error, { operation: "Quiz start error" });
     return NextResponse.json(
       { error: "Internal server error" },

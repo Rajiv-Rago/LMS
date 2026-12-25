@@ -120,7 +120,10 @@ export default function CoursePreview({
   const [loading, setLoading] = useState(true);
   const [enrolling, setEnrolling] = useState(false);
   const [error, setError] = useState(false);
-  const [expandedModules, setExpandedModules] = useState<Set<string>>(new Set());
+  const [userExpandedState, setUserExpandedState] = useState<{
+    courseId: string;
+    ids: Set<string>;
+  } | null>(null);
   const [lockedLesson, setLockedLesson] = useState<string | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
@@ -151,11 +154,7 @@ export default function CoursePreview({
         if (modulesRes.ok) {
           const modulesData = await modulesRes.json();
           if (!active) return;
-          const loadedModules: Module[] = modulesData.modules || [];
-          setModules(loadedModules);
-          if (isOverview) {
-            setExpandedModules(new Set(loadedModules.map((m) => m._id)));
-          }
+          setModules(modulesData.modules || []);
         }
       } catch {
         if (active) setError(true);
@@ -168,7 +167,7 @@ export default function CoursePreview({
     return () => {
       active = false;
     };
-  }, [courseId, isOverview]);
+  }, [courseId]);
 
   const canOpenLessons = Boolean(
     permissions?.isEnrolled || permissions?.canEdit || permissions?.isSharedWith
@@ -183,15 +182,44 @@ export default function CoursePreview({
     [progress?.completedLessonIds]
   );
 
+  const sortedModules = useMemo(
+    () => [...modules].sort((a, b) => a.order - b.order),
+    [modules]
+  );
+
+  const defaultExpandedModuleId = useMemo(() => {
+    if (!isOverview || sortedModules.length === 0) return null;
+    const continueModId = progress?.continueLesson?.moduleId;
+    if (continueModId && sortedModules.some((m) => m._id === continueModId)) {
+      return continueModId;
+    }
+    return sortedModules[0]._id;
+  }, [isOverview, sortedModules, progress?.continueLesson?.moduleId]);
+
+  const expandedModules = useMemo(() => {
+    if (userExpandedState && userExpandedState.courseId === courseId) {
+      return userExpandedState.ids;
+    }
+    return defaultExpandedModuleId
+      ? new Set([defaultExpandedModuleId])
+      : new Set<string>();
+  }, [userExpandedState, courseId, defaultExpandedModuleId]);
+
   function toggleModule(moduleId: string) {
-    setExpandedModules((prev) => {
-      const next = new Set(prev);
+    setUserExpandedState((prev) => {
+      const base =
+        prev && prev.courseId === courseId
+          ? prev.ids
+          : defaultExpandedModuleId
+            ? new Set([defaultExpandedModuleId])
+            : new Set<string>();
+      const next = new Set(base);
       if (next.has(moduleId)) {
         next.delete(moduleId);
       } else {
         next.add(moduleId);
       }
-      return next;
+      return { courseId, ids: next };
     });
   }
 
@@ -258,17 +286,49 @@ export default function CoursePreview({
   const creatorLabel = isAICourse
     ? `Created by ${creatorName} with AI`
     : `Created by ${creatorName}`;
-  const showMobileEnrollBar = !permissions?.canEdit && !!permissions?.canEnroll;
+  const canEnrollLearner = !permissions?.canEdit && Boolean(permissions?.canEnroll);
+  const showMobileEnrollBar = canEnrollLearner;
   const overviewHref = `/courses/${courseId}/overview`;
   const continueHref = progress?.continueLesson
     ? lessonHref(courseId, progress.continueLesson)
     : overviewHref;
-  const sortedModules = [...modules].sort((a, b) => a.order - b.order);
 
   const overviewPrimaryLabel =
     progress && !progress.lastVisitedAt && progress.completedCount === 0
       ? "Start learning"
       : "Continue";
+
+  const hasOverviewPrimaryControl = Boolean(
+    isOverview &&
+      canOpenLessons &&
+      progress &&
+      progress.totalCount > 0 &&
+      (progress.isComplete || progress.continueLesson)
+  );
+
+  const renderOverviewPrimaryControl = () => {
+    if (!hasOverviewPrimaryControl || !progress) return null;
+    if (progress.isComplete) {
+      return (
+        <div className="flex items-center justify-center gap-2 rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/30 px-4 py-3 text-sm font-medium text-emerald-800 dark:text-emerald-200">
+          <CheckCircle2
+            className="w-5 h-5 text-emerald-500 shrink-0"
+            aria-hidden="true"
+          />
+          <span>Course complete</span>
+        </div>
+      );
+    }
+    if (!progress.continueLesson) return null;
+    return (
+      <Link
+        href={lessonHref(courseId, progress.continueLesson)}
+        className="flex items-center justify-center w-full min-h-[44px] text-center rounded-lg font-medium px-4 py-2.5 text-sm text-white bg-indigo-600 hover:bg-indigo-500 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-zinc-950"
+      >
+        {overviewPrimaryLabel}
+      </Link>
+    );
+  };
 
   return (
     <div>
@@ -303,13 +363,16 @@ export default function CoursePreview({
             </div>
 
             {isOverview && progress && progress.totalCount > 0 && (
-              <div className="mt-6 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4">
+              <div className="mt-6 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 space-y-4">
                 <CourseProgressBar
                   completedCount={progress.completedCount}
                   totalCount={progress.totalCount}
                   percent={progress.percent}
                   isComplete={progress.isComplete}
                 />
+                {hasOverviewPrimaryControl && (
+                  <div className="lg:hidden">{renderOverviewPrimaryControl()}</div>
+                )}
               </div>
             )}
 
@@ -414,33 +477,22 @@ export default function CoursePreview({
             <div className="lg:sticky lg:top-24 space-y-3">
               {isOverview ? (
                 <>
-                  {!canOpenLessons && permissions?.canEnroll ? (
+                  {hasOverviewPrimaryControl && (
+                    <div className="hidden lg:block">
+                      {renderOverviewPrimaryControl()}
+                    </div>
+                  )}
+
+                  {canEnrollLearner && (
                     <Button
-                      variant="primary"
-                      className="w-full min-h-[44px] py-3"
+                      variant={hasOverviewPrimaryControl ? "secondary" : "primary"}
+                      className="hidden lg:inline-flex items-center justify-center w-full min-h-[44px] py-3"
                       onClick={handleEnroll}
                       disabled={enrolling}
                     >
                       {enrolling ? "Enrolling..." : "Enroll for Free"}
                     </Button>
-                  ) : progress && progress.totalCount > 0 ? (
-                    progress.isComplete ? (
-                      <div className="flex items-center justify-center gap-2 rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/30 px-4 py-3 text-sm font-medium text-emerald-800 dark:text-emerald-200">
-                        <CheckCircle2
-                          className="w-5 h-5 text-emerald-500 shrink-0"
-                          aria-hidden="true"
-                        />
-                        <span>Course complete</span>
-                      </div>
-                    ) : progress.continueLesson ? (
-                      <Link
-                        href={lessonHref(courseId, progress.continueLesson)}
-                        className="flex items-center justify-center w-full min-h-[44px] text-center rounded-lg font-medium px-4 py-2.5 text-sm text-white bg-indigo-600 hover:bg-indigo-500 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-zinc-950"
-                      >
-                        {overviewPrimaryLabel}
-                      </Link>
-                    ) : null
-                  ) : null}
+                  )}
 
                   {permissions?.canEdit && (
                     <Button
@@ -483,10 +535,10 @@ export default function CoursePreview({
                 >
                   Continue Learning
                 </Link>
-              ) : permissions?.canEnroll ? (
+              ) : canEnrollLearner ? (
                 <Button
                   variant="primary"
-                  className="w-full sm:w-auto lg:w-full min-h-[44px] py-3"
+                  className="hidden lg:inline-flex items-center justify-center w-full min-h-[44px] py-3"
                   onClick={handleEnroll}
                   disabled={enrolling}
                 >

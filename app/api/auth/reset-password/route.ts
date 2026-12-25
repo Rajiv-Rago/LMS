@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { dbConnect } from "@/lib/db";
 import User from "@/lib/models/User";
+import AuthSession from "@/lib/models/AuthSession";
 import { requireCsrf } from "@/lib/auth";
 import { resetPasswordSchema } from "@/lib/validation/authSchemas";
 import { logAuditEvent } from "@/lib/auth/auditLog";
@@ -54,7 +55,16 @@ export async function POST(request: NextRequest) {
     user.resetPasswordExpires = undefined;
     user.failedLoginAttempts = 0;
     user.lockUntil = undefined;
+    // Saved in the same write as the password, so it ends every session at once
+    user.$inc("sessionVersion", 1);
     await user.save();
+
+    // The sessions are already refused; this only removes them from the registry
+    try {
+      await AuthSession.deleteMany({ userId: user._id });
+    } catch (error) {
+      captureException(error, { operation: "Reset password session cleanup" });
+    }
 
     await logAuditEvent(request, {
       userId: user._id.toString(),

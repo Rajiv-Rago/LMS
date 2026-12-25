@@ -6,6 +6,7 @@ export interface IAuthSession extends Document {
   userId: mongoose.Types.ObjectId;
   ip: string;
   userAgent: string;
+  sessionVersion: number;
   lastActiveAt: Date;
   expiresAt: Date;
   createdAt: Date;
@@ -32,6 +33,10 @@ const authSessionSchema = new mongoose.Schema<IAuthSession, AuthSessionModel>(
     userAgent: {
       type: String,
       default: "unknown",
+    },
+    sessionVersion: {
+      type: Number,
+      default: 0,
     },
     lastActiveAt: {
       type: Date,

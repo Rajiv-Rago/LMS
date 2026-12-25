@@ -13,6 +13,8 @@ export interface IUser extends Document {
   emailVerifiedAt: Date | null;
   verificationToken?: string;
   verificationExpires?: Date;
+  /** Raised to sign the account out everywhere; see sessionRegistry. */
+  sessionVersion: number;
   failedLoginAttempts: number;
   lockUntil?: Date;
   aiPreferences?: {
@@ -92,6 +94,10 @@ const userSchema = new mongoose.Schema<IUser, UserModel, IUserMethods>(
     verificationExpires: {
       type: Date,
       select: false,
+    },
+    sessionVersion: {
+      type: Number,
+      default: 0,
     },
     failedLoginAttempts: {
       type: Number,

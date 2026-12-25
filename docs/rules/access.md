@@ -9,10 +9,10 @@ Accounts are `user` or `admin`. Teaching and learning are decided per course, no
 
 ## Sessions
 
-Sign-in uses Auth.js (email and password, Google, GitHub). API routes accept a session only while its row in the session registry is valid and the account still exists. Five failed passwords lock an account for 15 minutes. Changing requests need the `X-Requested-With: XMLHttpRequest` header. The app refuses to start when `AUTH_SECRET` is missing, shorter than 32 characters or a known placeholder.
+Sign-in uses Auth.js (email and password, Google, GitHub). API routes accept a session only while its row in the session registry is valid and the account still exists. Five failed passwords lock an account for 15 minutes. Resetting a password signs the account out everywhere: every session created before it is refused, including one from a sign-in that overlapped the reset. Changing requests need the `X-Requested-With: XMLHttpRequest` header. The app refuses to start when `AUTH_SECRET` is missing, shorter than 32 characters or a known placeholder.
 
-- Enforced in: `auth.ts`, `lib/auth/middleware.ts`, `lib/auth/credentials.ts`, `lib/env.ts`, `instrumentation.ts`.
-- Tested in: `lib/auth/middleware.test.ts` ("returns null when the Auth.js session registry row was revoked"), `lib/auth/credentials.test.ts` ("locks the account and logs account.locked on the fifth bad password"), `lib/env.test.ts` ("rejects missing, blank, whitespace-only, and short AUTH_SECRET values"), `__tests__/integration/files/assignmentFiles.test.ts` ("rejects POST uploads missing the X-Requested-With CSRF header with 403").
+- Enforced in: `auth.ts`, `lib/auth/middleware.ts`, `lib/auth/credentials.ts`, `lib/auth/sessionRegistry.ts`, `app/api/auth/reset-password/route.ts`, `lib/env.ts`, `instrumentation.ts`.
+- Tested in: `lib/auth/middleware.test.ts` ("returns null when the Auth.js session registry row was revoked"), `__tests__/integration/auth/resetPassword.test.ts` ("signs the account out everywhere and leaves other accounts signed in", "refuses a sign-in that was checking the old password while the reset ran"), `lib/auth/credentials.test.ts` ("locks the account and logs account.locked on the fifth bad password"), `lib/env.test.ts` ("rejects missing, blank, whitespace-only, and short AUTH_SECRET values"), `__tests__/integration/files/assignmentFiles.test.ts` ("rejects POST uploads missing the X-Requested-With CSRF header with 403").
 
 ## Verified email
 

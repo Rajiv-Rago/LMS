@@ -291,11 +291,13 @@ async function buildOAuthAppUser(user: {
   name: string;
   role: "user" | "admin";
   subscriptionTier: "free" | "plus" | "admin";
+  sessionVersion?: number;
 }): Promise<OAuthAppUser> {
-  const sessionId = await createAuthSession(user._id.toString(), {
-    ip: "oauth",
-    userAgent: "Auth.js OAuth",
-  });
+  const sessionId = await createAuthSession(
+    user._id.toString(),
+    { ip: "oauth", userAgent: "Auth.js OAuth" },
+    user.sessionVersion
+  );
 
   return {
     id: user._id.toString(),

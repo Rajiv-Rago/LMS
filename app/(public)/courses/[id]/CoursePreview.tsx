@@ -358,7 +358,8 @@ export default function CoursePreview({
                 </span>
               )}
               <span className="inline-flex items-center text-xs px-2 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400">
-                {course.enrolledCount} learners enrolled
+                {course.enrolledCount}{" "}
+                {course.enrolledCount === 1 ? "learner" : "learners"} enrolled
               </span>
             </div>
 
@@ -573,7 +574,12 @@ export default function CoursePreview({
       </div>
 
       {showMobileEnrollBar && (
-        <div className="lg:hidden sticky bottom-[var(--bottom-nav-h,0px)] p-4 bg-white dark:bg-zinc-900 border-t border-zinc-200 dark:border-zinc-800 z-40">
+        // The overview has the floating tutor button in this corner
+        <div
+          className={`lg:hidden sticky bottom-[var(--bottom-nav-h,0px)] p-4 bg-white dark:bg-zinc-900 border-t border-zinc-200 dark:border-zinc-800 z-40 ${
+            isOverview ? "pr-28" : ""
+          }`}
+        >
           <Button
             variant="primary"
             className="w-full min-h-[44px] py-3"

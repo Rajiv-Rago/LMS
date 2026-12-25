@@ -23,6 +23,9 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     const description = course.description.slice(0, 150);
 
     return {
+      // Absolute base for the share image. Read when the page is requested,
+      // so it doesn't depend on the build environment.
+      ...(process.env.APP_URL && { metadataBase: new URL(process.env.APP_URL) }),
       title,
       description,
       openGraph: {

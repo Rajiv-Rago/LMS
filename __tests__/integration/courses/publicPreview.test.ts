@@ -52,6 +52,18 @@ describe("signed-out course preview metadata", () => {
     }
   );
 
+  it("builds share image addresses from APP_URL", async () => {
+    const original = process.env.APP_URL;
+    process.env.APP_URL = "https://kantigo.example";
+    try {
+      const { metadata } = await preview(await createCourse({ accessLevel: "published" }));
+      expect(metadata.metadataBase?.toString()).toBe("https://kantigo.example/");
+    } finally {
+      if (original === undefined) delete process.env.APP_URL;
+      else process.env.APP_URL = original;
+    }
+  });
+
   it.each([
     ["restricted", () => createCourse({ accessLevel: "restricted" })],
     [

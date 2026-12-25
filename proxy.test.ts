@@ -55,6 +55,35 @@ describe("proxy auth redirects", () => {
     );
   });
 
+  it("opens a course preview without a session", () => {
+    const response = proxy(buildRequest("/courses/507f1f77bcf86cd799439011"));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("location")).toBeNull();
+    expect(response.headers.get("X-Frame-Options")).toBe("DENY");
+  });
+
+  it.each([
+    "/courses",
+    "/courses/new",
+    "/courses/new/ai",
+    "/courses/not-an-id",
+    "/courses/507f1f77bcf86cd799439011/overview",
+    "/courses/507f1f77bcf86cd799439011/assignments",
+    "/courses/507f1f77bcf86cd799439011/assignments/507f1f77bcf86cd799439012",
+    "/courses/507f1f77bcf86cd799439011/modules/507f1f77bcf86cd799439012",
+    "/courses/507f1f77bcf86cd799439011/grades",
+    "/courses/507f1f77bcf86cd799439011/ai/tutor",
+    "/courses/507f1f77bcf86cd7994390111",
+  ])("still redirects %s to login", (path) => {
+    const response = proxy(buildRequest(path));
+
+    expect(response.status).toBe(307);
+    expect(response.headers.get("location")).toBe(
+      `http://localhost:3000/login?callbackUrl=${encodeURIComponent(path)}`
+    );
+  });
+
   it("protects settings pages", () => {
     const response = proxy(buildRequest("/settings"));
 

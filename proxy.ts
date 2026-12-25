@@ -69,6 +69,10 @@ function checkRateLimit(
   return { allowed: true };
 }
 
+// The course preview is the only public page under /courses. Matching the id
+// format keeps /courses/new and every subpage behind sign-in.
+const PUBLIC_COURSE_PREVIEW = /^\/courses\/[a-f\d]{24}$/i;
+
 // --- Security Headers ---
 
 function addSecurityHeaders(response: NextResponse): void {
@@ -127,10 +131,11 @@ export const proxy = auth((request: AuthenticatedProxyRequest) => {
 
   // 2. Auth redirect for dashboard routes (edge-level)
   if (
-    pathname.startsWith("/dashboard") ||
-    pathname.startsWith("/courses") ||
-    pathname.startsWith("/profile") ||
-    pathname.startsWith("/settings")
+    !PUBLIC_COURSE_PREVIEW.test(pathname) &&
+    (pathname.startsWith("/dashboard") ||
+      pathname.startsWith("/courses") ||
+      pathname.startsWith("/profile") ||
+      pathname.startsWith("/settings"))
   ) {
     if (!request.auth) {
       const loginUrl = new URL("/login", request.url);

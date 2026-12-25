@@ -1,7 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { dbConnect } from "@/lib/db";
 import { authenticate } from "@/lib/auth";
-import { User, Course, Assignment, Submission, AIChatSession } from "@/lib/models";
+import {
+  User,
+  Course,
+  Assignment,
+  Submission,
+  AIChatSession,
+  LessonProgress,
+} from "@/lib/models";
 import Enrollment from "@/lib/models/Enrollment";
 import { sanitizeSubmissionForViewer } from "@/lib/utils/quizGrader";
 import { captureException } from "@/lib/logger";
@@ -18,13 +25,16 @@ export async function GET(request: NextRequest) {
 
     const enrolledCourseIds = await Enrollment.find({ student: user.userId }).distinct("course");
 
-    const [profile, enrolledCourses, ownedCourses, submissions, chatSessions] =
+    const [profile, enrolledCourses, ownedCourses, submissions, chatSessions, lessonProgress] =
       await Promise.all([
         User.findById(user.userId).select("-password -resetPasswordToken -resetPasswordExpires"),
         Course.find({ _id: { $in: enrolledCourseIds } }).select("title description createdAt"),
         Course.find({ instructor: user.userId }).select("title description createdAt"),
         Submission.find({ student: user.userId }),
         AIChatSession.find({ user: user.userId }).select("title messages createdAt"),
+        LessonProgress.find({ user: user.userId })
+          .select("-_id course lesson completedAt lastVisitedAt")
+          .lean(),
       ]);
 
     const assignmentIds = [
@@ -80,6 +90,7 @@ export async function GET(request: NextRequest) {
       ownedCourses: ownedCourses.map((c) => c.toObject()),
       submissions: exportedSubmissions,
       chatSessions: chatSessions.map((s) => s.toObject()),
+      lessonProgress,
     };
 
     const json = JSON.stringify(exportData, null, 2);

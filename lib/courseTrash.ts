@@ -6,6 +6,7 @@ import {
   Course,
   Enrollment,
   Lesson,
+  LessonProgress,
   Module,
   Notification,
   Report,
@@ -328,6 +329,7 @@ async function runPurgeCourse(
   //    AIUsage, and Job records are intentionally retained for audit/billing.
   //    Match course IDs case-insensitively in notification links/metadata.
   await Enrollment.deleteMany({ course: courseObjectId });
+  await LessonProgress.deleteMany({ course: courseObjectId });
   await AIChatSession.deleteMany({ course: courseObjectId });
   await AIGeneratedContent.deleteMany({ course: courseObjectId });
   await Report.deleteMany({ course: courseObjectId });

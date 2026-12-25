@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { dbConnect } from "@/lib/db";
-import { Course, Module, Lesson } from "@/lib/models";
+import { Course, Module, Lesson, LessonProgress } from "@/lib/models";
 import { authenticate, requireCsrf } from "@/lib/auth";
 import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
@@ -305,6 +305,7 @@ export async function DELETE(
     await moduleDoc.save();
 
     await lesson.deleteOne();
+    await LessonProgress.deleteMany({ course: id, lesson: lessonId });
 
     cache.invalidatePrefix("courses:published");
     cache.invalidatePrefix("catalog:published");

@@ -69,9 +69,11 @@ function checkRateLimit(
   return { allowed: true };
 }
 
-// The course preview is the only public page under /courses. Matching the id
-// format keeps /courses/new and every subpage behind sign-in.
-const PUBLIC_COURSE_PREVIEW = /^\/courses\/[a-f\d]{24}$/i;
+// The course preview and its share image are the only public paths under
+// /courses. Matching the id format keeps /courses/new and every subpage behind
+// sign-in. Next.js adds a suffix to the image's name.
+const PUBLIC_COURSE_PREVIEW =
+  /^\/courses\/[a-f\d]{24}(\/opengraph-image(-[a-z\d]+)?)?$/i;
 
 // --- Security Headers ---
 

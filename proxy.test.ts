@@ -55,8 +55,12 @@ describe("proxy auth redirects", () => {
     );
   });
 
-  it("opens a course preview without a session", () => {
-    const response = proxy(buildRequest("/courses/507f1f77bcf86cd799439011"));
+  it.each([
+    "/courses/507f1f77bcf86cd799439011",
+    "/courses/507f1f77bcf86cd799439011/opengraph-image",
+    "/courses/507f1f77bcf86cd799439011/opengraph-image-10l7fm?abc123",
+  ])("opens the course preview %s without a session", (path) => {
+    const response = proxy(buildRequest(path));
 
     expect(response.status).toBe(200);
     expect(response.headers.get("location")).toBeNull();
@@ -75,6 +79,8 @@ describe("proxy auth redirects", () => {
     "/courses/507f1f77bcf86cd799439011/grades",
     "/courses/507f1f77bcf86cd799439011/ai/tutor",
     "/courses/507f1f77bcf86cd7994390111",
+    "/courses/507f1f77bcf86cd799439011/opengraph-image/extra",
+    "/courses/new/opengraph-image",
   ])("still redirects %s to login", (path) => {
     const response = proxy(buildRequest(path));
 

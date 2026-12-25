@@ -37,10 +37,10 @@ Instructors, owners and admins can change a course. Whoever creates a course is 
 
 ## Public course preview
 
-The preview page `/courses/<id>` opens without signing in; every other page under `/courses` sends signed-out visitors to sign-in. A course the visitor can't view (restricted, moderation-removed, trashed or missing) shows as not found, and its title and description stay out of the page metadata and preview image.
+The preview page `/courses/<id>` and its share image open without signing in; every other page under `/courses` sends signed-out visitors to sign-in. A course the visitor can't view (restricted, moderation-removed, trashed or missing) shows as not found, and its title and description stay out of the page metadata and preview image.
 
 - Enforced in: `proxy.ts`, `app/(public)/courses/[id]/page.tsx` and `opengraph-image.tsx`, `getCoursePermissions`.
-- Tested in: `proxy.test.ts` ("opens a course preview without a session", "still redirects %s to login"), `__tests__/integration/courses/publicPreview.test.ts` ("reveals nothing about a %s course", "names a %s course").
+- Tested in: `proxy.test.ts` ("opens the course preview %s without a session", "still redirects %s to login"), `__tests__/integration/courses/publicPreview.test.ts` ("reveals nothing about a %s course", "names a %s course").
 
 ## Enrolment
 

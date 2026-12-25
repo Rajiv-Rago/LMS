@@ -54,6 +54,7 @@ export default function CourseCard({
   const titleId = useId();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -63,7 +64,11 @@ export default function CourseCard({
       }
     }
     function handleKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") setMenuOpen(false);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setMenuOpen(false);
+        menuButtonRef.current?.focus();
+      }
     }
     document.addEventListener("mousedown", handleClick);
     document.addEventListener("keydown", handleKeyDown);
@@ -73,6 +78,14 @@ export default function CourseCard({
     };
   }, [menuOpen]);
 
+  function handleMenuBlur(e: React.FocusEvent<HTMLDivElement>) {
+    if (!menuOpen) return;
+    const nextTarget = e.relatedTarget as Node | null;
+    if (!menuRef.current?.contains(nextTarget)) {
+      setMenuOpen(false);
+    }
+  }
+
   const overviewHref = `/courses/${courseId}/overview`;
   const isGenerating =
     syllabusStatus === "generating" || syllabusStatus === "pending";
@@ -80,7 +93,11 @@ export default function CourseCard({
   const showLearningFooter = progress !== undefined;
 
   return (
-    <article className="flex flex-col rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 hover:border-indigo-500 dark:hover:border-indigo-500 transition-colors">
+    <article
+      className={`relative flex flex-col rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 hover:border-indigo-500 dark:hover:border-indigo-500 transition-colors focus-within:ring-2 focus-within:ring-indigo-500/30 ${
+        menuOpen ? "z-30" : ""
+      }`}
+    >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1 space-y-1.5">
           {badges.length > 0 && (
@@ -101,7 +118,7 @@ export default function CourseCard({
           >
             <Link
               href={overviewHref}
-              className="block truncate hover:text-indigo-600 dark:hover:text-indigo-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded"
+              className="block truncate hover:text-indigo-600 dark:hover:text-indigo-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded after:absolute after:inset-0 after:z-0 after:content-['']"
             >
               {title}
             </Link>
@@ -109,12 +126,17 @@ export default function CourseCard({
         </div>
 
         {onDelete && (
-          <div ref={menuRef} className="relative shrink-0 -mr-2 -mt-2">
+          <div
+            ref={menuRef}
+            onBlur={handleMenuBlur}
+            className="relative z-10 shrink-0 -mr-2 -mt-2"
+          >
             <button
+              ref={menuButtonRef}
               type="button"
               onClick={() => setMenuOpen((prev) => !prev)}
               aria-expanded={menuOpen}
-              aria-label="Course actions"
+              aria-label={`Course actions for ${title}`}
               className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-600 dark:hover:bg-zinc-800 dark:hover:text-zinc-300 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
             >
               <svg
@@ -181,7 +203,7 @@ export default function CourseCard({
       </div>
 
       {showLearningFooter && (
-        <div className="mt-auto pt-4 flex items-center justify-between gap-3">
+        <div className="relative z-10 mt-auto pt-4 flex items-center justify-between gap-3">
           {progress?.continueLesson ? (
             <Link
               href={lessonHref(courseId, progress.continueLesson)}

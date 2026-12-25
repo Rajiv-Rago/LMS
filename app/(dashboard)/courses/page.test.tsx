@@ -149,7 +149,7 @@ it("shows Trash with restore and omits purge date/timeframe when automatic purgi
   expect(await screen.findByText("My Course")).toBeInTheDocument();
 
   // Delete confirmation accurately describes moving to Trash, never says "cannot be undone" or a purge timeframe
-  fireEvent.click(screen.getByRole("button", { name: "Course actions" }));
+  fireEvent.click(screen.getByRole("button", { name: "Course actions for My Course" }));
   fireEvent.click(screen.getByRole("button", { name: "Delete" }));
 
   await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1));
@@ -222,7 +222,7 @@ it("shows purge date in Trash and retention days in delete confirmation only whe
   expect(await screen.findByText("Active Course")).toBeInTheDocument();
 
   // Delete confirmation mentions retention days when auto-purge is enabled
-  fireEvent.click(screen.getByRole("button", { name: "Course actions" }));
+  fireEvent.click(screen.getByRole("button", { name: "Course actions for Active Course" }));
   fireEvent.click(screen.getByRole("button", { name: "Delete" }));
 
   await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1));
@@ -292,7 +292,7 @@ it("keeps loaded courses visible on trash fetch failure, shows a retryable error
   expect(await screen.findByText("Still Visible Course")).toBeInTheDocument();
 
   // Delete confirmation uses neutral wording while retention is unknown
-  fireEvent.click(screen.getByRole("button", { name: "Course actions" }));
+  fireEvent.click(screen.getByRole("button", { name: "Course actions for Still Visible Course" }));
   fireEvent.click(screen.getByRole("button", { name: "Delete" }));
 
   await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1));

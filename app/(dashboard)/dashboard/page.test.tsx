@@ -274,8 +274,14 @@ describe("Dashboard learning list, progress, delete and limit", () => {
     ]);
 
     // Only the 2 created courses have a Course actions (Delete) menu; joined course does not
-    const actionButtons = screen.getAllByRole("button", { name: "Course actions" });
+    const actionButtons = screen.getAllByRole("button", { name: /Course actions for/i });
     expect(actionButtons).toHaveLength(2);
+    expect(
+      screen.getByRole("button", { name: "Course actions for My Python Course" })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Course actions for Generating Biology" })
+    ).toBeInTheDocument();
 
     // No nested interactive elements (buttons are not inside links or clickable divs)
     for (const btn of actionButtons) {

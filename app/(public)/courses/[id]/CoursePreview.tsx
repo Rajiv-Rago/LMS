@@ -320,7 +320,7 @@ export default function CoursePreview({ courseId }: { courseId: string }) {
             {permissions?.canEdit ? (
               <>
                 <Link
-                  href={`/courses/${courseId}/modules`}
+                  href={`/courses/${courseId}/overview`}
                   className="block w-full text-center rounded-lg font-medium px-4 py-2 text-sm text-white bg-indigo-600 hover:bg-indigo-500"
                 >
                   Edit Course
@@ -335,7 +335,7 @@ export default function CoursePreview({ courseId }: { courseId: string }) {
               </>
             ) : permissions?.isEnrolled ? (
               <Link
-                href={`/courses/${courseId}/modules`}
+                href={`/courses/${courseId}/overview`}
                 className="block w-full text-center rounded-lg font-medium px-4 py-2 text-sm text-white bg-indigo-600 hover:bg-indigo-500"
               >
                 Continue Learning

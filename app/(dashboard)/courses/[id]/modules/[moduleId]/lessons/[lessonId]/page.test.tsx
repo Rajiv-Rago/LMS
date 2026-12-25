@@ -9,6 +9,14 @@ import LessonDetailPage from "./page";
 
 const mockPush = jest.fn();
 const mockRouter = { push: mockPush };
+const mockToastSuccess = jest.fn();
+const mockToastError = jest.fn();
+const mockToastInfo = jest.fn();
+const mockToast = {
+  success: mockToastSuccess,
+  error: mockToastError,
+  info: mockToastInfo,
+};
 
 jest.mock("next/navigation", () => ({
   usePathname: () => "/courses/course-1/modules/module-1/lessons/lesson-1",
@@ -24,11 +32,7 @@ jest.mock("react", () => {
 });
 
 jest.mock("@/lib/hooks/useToast", () => ({
-  useToast: () => ({
-    success: jest.fn(),
-    error: jest.fn(),
-    info: jest.fn(),
-  }),
+  useToast: () => mockToast,
 }));
 
 jest.mock("@/components/ui/MarkdownContent", () => ({
@@ -104,6 +108,41 @@ beforeEach(() => {
       } as Response);
     }
 
+    if (urlString === "/api/courses/course-1/progress") {
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          completedLessonIds: [],
+          completedCount: 0,
+          totalCount: 1,
+          percent: 0,
+          isComplete: false,
+          continueLesson: { moduleId: "module-1", lessonId: "lesson-1", title: "Limits" },
+          lastVisitedAt: null,
+        }),
+      } as Response);
+    }
+
+    if (urlString.endsWith("/progress") && init?.method === "PATCH") {
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          lessonId: "lesson-1",
+          done: false,
+          completedAt: null,
+          progress: {
+            completedLessonIds: [],
+            completedCount: 0,
+            totalCount: 1,
+            percent: 0,
+            isComplete: false,
+            continueLesson: { moduleId: "module-1", lessonId: "lesson-1", title: "Limits" },
+            lastVisitedAt: "2026-12-26T00:00:00.000Z",
+          },
+        }),
+      } as Response);
+    }
+
     if (
       urlString === "/api/courses/ai/course-1/lessons/lesson-1/generate" &&
       init?.method === "POST"
@@ -157,6 +196,33 @@ describe("lesson actions and resource refresh", () => {
     global.fetch = jest.fn(async (url, init) => {
       if (url === "/api/ai/credits") return jsonResponse({ remaining: 10 });
       if (url === "/api/courses/course-1/modules") return jsonResponse({ modules: [] });
+      if (url === "/api/courses/course-1/progress") {
+        return jsonResponse({
+          completedLessonIds: [],
+          completedCount: 0,
+          totalCount: 1,
+          percent: 0,
+          isComplete: false,
+          continueLesson: { moduleId: "module-1", lessonId: "lesson-1", title: "Limits" },
+          lastVisitedAt: null,
+        });
+      }
+      if (String(url).endsWith("/progress") && init?.method === "PATCH") {
+        return jsonResponse({
+          lessonId: "lesson-1",
+          done: false,
+          completedAt: null,
+          progress: {
+            completedLessonIds: [],
+            completedCount: 0,
+            totalCount: 1,
+            percent: 0,
+            isComplete: false,
+            continueLesson: { moduleId: "module-1", lessonId: "lesson-1", title: "Limits" },
+            lastVisitedAt: "2026-12-26T00:00:00.000Z",
+          },
+        });
+      }
       if (String(url).endsWith("/generate")) {
         currentLesson = { ...currentLesson, content: "Updated body" };
         let delivered = false;
@@ -301,7 +367,7 @@ describe("lesson actions and resource refresh", () => {
     const defaultFetch = global.fetch as jest.Mock;
     const fallback = defaultFetch.getMockImplementation()!;
     defaultFetch.mockImplementation(async (url, init) => {
-      if (init?.method === "PATCH") {
+      if (init?.method === "PATCH" && !String(url).endsWith("/progress")) {
         return jsonResponse({ error: "Video URL must be a valid http(s) URL" }, 400);
       }
       return fallback(url, init);
@@ -330,7 +396,7 @@ describe("lesson actions and resource refresh", () => {
     const defaultFetch = global.fetch as jest.Mock;
     const fallback = defaultFetch.getMockImplementation()!;
     defaultFetch.mockImplementation(async (url, init) => {
-      if (init?.method === "PATCH") {
+      if (init?.method === "PATCH" && !String(url).endsWith("/progress")) {
         throw new TypeError("Failed to fetch");
       }
       return fallback(url, init);
@@ -359,7 +425,7 @@ describe("lesson actions and resource refresh", () => {
     const defaultFetch = global.fetch as jest.Mock;
     const fallback = defaultFetch.getMockImplementation()!;
     defaultFetch.mockImplementation(async (url, init) => {
-      if (init?.method === "PATCH") {
+      if (init?.method === "PATCH" && !String(url).endsWith("/progress")) {
         return {
           ok: false,
           status: 500,
@@ -413,7 +479,7 @@ describe("lesson actions and resource refresh", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 
     const patchCall = (global.fetch as jest.Mock).mock.calls.find(
-      ([, init]) => init?.method === "PATCH"
+      ([url, init]) => !String(url).endsWith("/progress") && init?.method === "PATCH"
     );
     expect(patchCall).toBeDefined();
     expect(JSON.parse(String(patchCall[1].body))).toEqual(
@@ -449,7 +515,7 @@ describe("lesson actions and resource refresh", () => {
     const defaultFetch = global.fetch as jest.Mock;
     const fallback = defaultFetch.getMockImplementation()!;
     defaultFetch.mockImplementation(async (url, init) => {
-      if (init?.method === "PATCH") {
+      if (init?.method === "PATCH" && !String(url).endsWith("/progress")) {
         return jsonResponse({ error: "Save rejected" }, 400);
       }
       return fallback(url, init);
@@ -475,7 +541,7 @@ describe("lesson actions and resource refresh", () => {
     const defaultFetch = global.fetch as jest.Mock;
     const fallback = defaultFetch.getMockImplementation()!;
     defaultFetch.mockImplementation((url, init) => {
-      if (init?.method === "PATCH") {
+      if (init?.method === "PATCH" && !String(url).endsWith("/progress")) {
         return new Promise((resolve) => {
           resolvePatch = resolve;
         });
@@ -513,7 +579,7 @@ describe("lesson actions and resource refresh", () => {
     // Clicking again while in flight still sends only one PATCH
     fireEvent.click(saveButton);
     const patchCalls = defaultFetch.mock.calls.filter(
-      ([, init]) => init?.method === "PATCH"
+      ([url, init]) => !String(url).endsWith("/progress") && init?.method === "PATCH"
     );
     expect(patchCalls).toHaveLength(1);
 
@@ -525,5 +591,441 @@ describe("lesson actions and resource refresh", () => {
     expect(saveButton).toHaveFocus();
     expect(titleInput).toBeEnabled();
     expect(contentInput).toBeEnabled();
+  });
+});
+
+describe("lesson progress", () => {
+  const makeParams = (lessonId = "lesson-1", moduleId = "module-1") =>
+    ({
+      id: "course-1",
+      moduleId,
+      lessonId,
+    }) as unknown as Promise<{ id: string; moduleId: string; lessonId: string }>;
+
+  const jsonResponse = (data: unknown, status = 200) =>
+    ({
+      ok: status < 400,
+      status,
+      json: async () => data,
+      headers: { get: () => null },
+    }) as unknown as Response;
+
+  const baseProgress = {
+    completedLessonIds: [] as string[],
+    completedCount: 0,
+    totalCount: 2,
+    percent: 0,
+    isComplete: false,
+    continueLesson: { moduleId: "module-1", lessonId: "lesson-1", title: "Limits" },
+    lastVisitedAt: null as string | null,
+  };
+
+  function setupProgressFetch(options?: {
+    lessons?: Record<string, Record<string, unknown>>;
+    modules?: Array<Record<string, unknown>>;
+    progress?: typeof baseProgress | "fail";
+    permissions?: { canEdit: boolean; isSharedWith: boolean };
+    onProgressPatch?: (url: string, body: Record<string, unknown>) => Promise<Response> | Response;
+  }) {
+    const lessons: Record<string, Record<string, unknown>> = options?.lessons ?? {
+      "lesson-1": {
+        _id: "lesson-1",
+        title: "Limits",
+        contentType: "text",
+        content: "Lesson 1 content",
+        isPublished: true,
+        generationStatus: "completed",
+        learningResources: [
+          {
+            title: "Practice",
+            url: "https://example.com/practice",
+            description: "Practice",
+            type: "exercise",
+            requiresSignup: false,
+          },
+        ],
+      },
+      "lesson-2": {
+        _id: "lesson-2",
+        title: "Derivatives",
+        contentType: "text",
+        content: "Lesson 2 content",
+        isPublished: true,
+        generationStatus: "completed",
+        learningResources: [
+          {
+            title: "Practice",
+            url: "https://example.com/practice",
+            description: "Practice",
+            type: "exercise",
+            requiresSignup: false,
+          },
+        ],
+      },
+    };
+    const modules = options?.modules ?? [
+      {
+        _id: "module-1",
+        title: "Module 1",
+        isPublished: true,
+        lessons: [
+          { _id: "lesson-1", title: "Limits", isPublished: true },
+          { _id: "lesson-2", title: "Derivatives", isPublished: true },
+        ],
+      },
+    ];
+    const currentProgress =
+      options?.progress && options.progress !== "fail"
+        ? { ...options.progress, completedLessonIds: [...options.progress.completedLessonIds] }
+        : { ...baseProgress, completedLessonIds: [...baseProgress.completedLessonIds] };
+    const perms = options?.permissions ?? { canEdit: true, isSharedWith: false };
+
+    global.fetch = jest.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url);
+      if (u === "/api/ai/credits") return jsonResponse({ remaining: 10 });
+      if (u === "/api/courses/course-1/modules") return jsonResponse({ modules });
+      if (u === "/api/courses/course-1/progress") {
+        if (options?.progress === "fail") {
+          return jsonResponse({ error: "Server error" }, 500);
+        }
+        return jsonResponse(currentProgress);
+      }
+      if (u.endsWith("/progress") && init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body));
+        if (options?.onProgressPatch) {
+          return options.onProgressPatch(u, body);
+        }
+        const match = u.match(/\/lessons\/([^/]+)\/progress$/);
+        const targetId = match?.[1] ?? "lesson-1";
+        if (body.done === true && !currentProgress.completedLessonIds.includes(targetId)) {
+          currentProgress.completedLessonIds = [...currentProgress.completedLessonIds, targetId];
+        } else if (body.done === false) {
+          currentProgress.completedLessonIds = currentProgress.completedLessonIds.filter(
+            (x) => x !== targetId
+          );
+        }
+        currentProgress.completedCount = currentProgress.completedLessonIds.length;
+        currentProgress.percent = Math.floor(
+          (currentProgress.completedCount * 100) / currentProgress.totalCount
+        );
+        currentProgress.isComplete =
+          currentProgress.totalCount > 0 &&
+          currentProgress.completedCount === currentProgress.totalCount;
+        currentProgress.continueLesson = currentProgress.isComplete
+          ? null
+          : currentProgress.completedLessonIds.includes("lesson-1")
+            ? { moduleId: "module-1", lessonId: "lesson-2", title: "Derivatives" }
+            : { moduleId: "module-1", lessonId: "lesson-1", title: "Limits" };
+        if (body.visited) {
+          currentProgress.lastVisitedAt = "2026-12-26T00:00:00.000Z";
+        }
+        return jsonResponse({
+          lessonId: targetId,
+          done: currentProgress.completedLessonIds.includes(targetId),
+          completedAt: currentProgress.completedLessonIds.includes(targetId)
+            ? "2026-12-26T00:00:00.000Z"
+            : null,
+          progress: { ...currentProgress },
+        });
+      }
+      const lessonMatch = u.match(/\/lessons\/([^/]+)$/);
+      if (lessonMatch && lessons[lessonMatch[1]]) {
+        return jsonResponse({
+          lesson: lessons[lessonMatch[1]],
+          permissions: perms,
+          isOwnedCourse: true,
+        });
+      }
+      throw new Error(`Unexpected fetch ${u}`);
+    }) as jest.Mock;
+  }
+
+  it("marks a lesson done for course creators, offers continueLesson, and supports undo", async () => {
+    setupProgressFetch();
+    render(<LessonDetailPage params={makeParams("lesson-1")} />);
+
+    const markButton = await screen.findByRole("button", { name: "Mark as done" });
+    fireEvent.click(markButton);
+
+    expect(await screen.findByRole("button", { name: "Undo" })).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(/marked as done/i);
+    const nextLink = screen.getByRole("link", { name: "Next: Derivatives" });
+    expect(nextLink).toHaveAttribute(
+      "href",
+      "/courses/course-1/modules/module-1/lessons/lesson-2"
+    );
+
+    // Done mark appears in module lesson list with screen-reader text
+    const sidebarLink = screen
+      .getAllByRole("link")
+      .find((el) => el.getAttribute("href") === "/courses/course-1/modules/module-1/lessons/lesson-1");
+    expect(sidebarLink).toHaveTextContent(/Done/);
+
+    // Undo reverts to Mark as done
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(await screen.findByRole("button", { name: "Mark as done" })).toBeInTheDocument();
+
+    const patchBodies = (global.fetch as jest.Mock).mock.calls
+      .filter(([url, init]) => String(url).endsWith("/progress") && init?.method === "PATCH")
+      .map(([, init]) => JSON.parse(String(init.body)));
+    expect(patchBodies).toContainEqual({ done: true });
+    expect(patchBodies).toContainEqual({ done: false });
+  });
+
+  it("shows a calm completion message with link to overview when the last lesson is marked done", async () => {
+    setupProgressFetch({
+      progress: {
+        ...baseProgress,
+        completedLessonIds: ["lesson-1"],
+        completedCount: 1,
+        percent: 50,
+        continueLesson: { moduleId: "module-1", lessonId: "lesson-2", title: "Derivatives" },
+      },
+    });
+    render(<LessonDetailPage params={makeParams("lesson-2")} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Mark as done" }));
+
+    expect(await screen.findByText(/Course complete/i)).toBeInTheDocument();
+    const overviewLink = screen.getByRole("link", { name: /Back to course overview/i });
+    expect(overviewLink).toHaveAttribute("href", "/courses/course-1/overview");
+  });
+
+  it("keeps the previous state and shows an error toast on failed save", async () => {
+    setupProgressFetch({
+      onProgressPatch: async (_url, body) => {
+        if (body.visited) {
+          return jsonResponse({
+            lessonId: "lesson-1",
+            done: false,
+            completedAt: null,
+            progress: baseProgress,
+          });
+        }
+        return jsonResponse({ error: "Could not save progress right now" }, 500);
+      },
+    });
+    render(<LessonDetailPage params={makeParams("lesson-1")} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Mark as done" }));
+
+    await waitFor(() => {
+      expect(mockToastError).toHaveBeenCalledWith("Could not save progress right now");
+    });
+    expect(screen.getByRole("button", { name: "Mark as done" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument();
+  });
+
+  it("blocks double clicks while saving lesson progress", async () => {
+    let resolveDone!: (res: Response) => void;
+    setupProgressFetch({
+      onProgressPatch: (_url, body) => {
+        if (body.visited) {
+          return jsonResponse({
+            lessonId: "lesson-1",
+            done: false,
+            completedAt: null,
+            progress: baseProgress,
+          });
+        }
+        return new Promise<Response>((resolve) => {
+          resolveDone = resolve;
+        });
+      },
+    });
+    render(<LessonDetailPage params={makeParams("lesson-1")} />);
+
+    const markButton = await screen.findByRole("button", { name: "Mark as done" });
+    fireEvent.click(markButton);
+    fireEvent.click(markButton);
+
+    await waitFor(() => {
+      expect(markButton).toBeDisabled();
+    });
+
+    const doneCalls = (global.fetch as jest.Mock).mock.calls.filter(
+      ([url, init]) =>
+        String(url).endsWith("/progress") &&
+        init?.method === "PATCH" &&
+        "done" in JSON.parse(String(init.body))
+    );
+    expect(doneCalls).toHaveLength(1);
+
+    resolveDone(
+      jsonResponse({
+        lessonId: "lesson-1",
+        done: true,
+        completedAt: "2026-12-26T00:00:00.000Z",
+        progress: {
+          ...baseProgress,
+          completedLessonIds: ["lesson-1"],
+          completedCount: 1,
+          percent: 50,
+          continueLesson: { moduleId: "module-1", lessonId: "lesson-2", title: "Derivatives" },
+        },
+      })
+    );
+    expect(await screen.findByRole("button", { name: "Undo" })).toBeInTheDocument();
+  });
+
+  it("ignores a late save response after moving to another lesson", async () => {
+    let resolveLesson1Done!: (res: Response) => void;
+    setupProgressFetch({
+      onProgressPatch: (url, body) => {
+        if (body.visited) {
+          return jsonResponse({
+            lessonId: url.includes("lesson-2") ? "lesson-2" : "lesson-1",
+            done: false,
+            completedAt: null,
+            progress: baseProgress,
+          });
+        }
+        if (url.includes("lesson-1") && body.done === true) {
+          return new Promise<Response>((resolve) => {
+            resolveLesson1Done = resolve;
+          });
+        }
+        return jsonResponse({
+          lessonId: "lesson-2",
+          done: false,
+          completedAt: null,
+          progress: baseProgress,
+        });
+      },
+    });
+
+    const { rerender } = render(<LessonDetailPage params={makeParams("lesson-1")} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Mark as done" }));
+
+    // Move to lesson 2 before lesson 1's save resolves
+    rerender(<LessonDetailPage params={makeParams("lesson-2")} />);
+    expect(await screen.findByText("Lesson 2 content")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Mark as done" })).toBeEnabled();
+
+    // Now lesson 1's save resolves with a response claiming lesson-2 is also complete or an error
+    resolveLesson1Done(
+      jsonResponse({
+        lessonId: "lesson-1",
+        done: true,
+        completedAt: "2026-12-26T00:00:00.000Z",
+        progress: {
+          ...baseProgress,
+          completedLessonIds: ["lesson-1", "lesson-2"],
+          completedCount: 2,
+          percent: 100,
+          isComplete: true,
+          continueLesson: null,
+        },
+      })
+    );
+
+    // Wait a tick and verify lesson 2's state was NOT overwritten
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Mark as done" })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Course complete/i)).not.toBeInTheDocument();
+  });
+
+  it("reports a visit once for published lessons without marking done, and stays silent if visit fails", async () => {
+    setupProgressFetch({
+      onProgressPatch: async () => jsonResponse({ error: "Transient error" }, 500),
+    });
+
+    render(<LessonDetailPage params={makeParams("lesson-1")} />);
+    await screen.findByText("Lesson 1 content");
+
+    await waitFor(() => {
+      const visitCalls = (global.fetch as jest.Mock).mock.calls.filter(
+        ([url, init]) =>
+          String(url).endsWith("/lessons/lesson-1/progress") &&
+          init?.method === "PATCH"
+      );
+      expect(visitCalls).toHaveLength(1);
+      expect(JSON.parse(String(visitCalls[0][1].body))).toEqual({ visited: true });
+      expect(visitCalls[0][1].headers).toEqual(
+        expect.objectContaining({ "X-Requested-With": "XMLHttpRequest" })
+      );
+    });
+
+    expect(mockToastError).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Mark as done" })).toBeInTheDocument();
+  });
+
+  it("hides Mark as done and skips visit reporting for draft lessons", async () => {
+    setupProgressFetch({
+      lessons: {
+        "lesson-1": {
+          _id: "lesson-1",
+          title: "Draft Lesson",
+          contentType: "text",
+          content: "Draft body",
+          isPublished: false,
+          generationStatus: "completed",
+          learningResources: [{ title: "R", url: "https://example.com", description: "d", type: "article", requiresSignup: false }],
+        },
+      },
+    });
+
+    render(<LessonDetailPage params={makeParams("lesson-1")} />);
+    await screen.findByText("Draft body");
+
+    expect(screen.queryByRole("button", { name: "Mark as done" })).not.toBeInTheDocument();
+    const progressPatches = (global.fetch as jest.Mock).mock.calls.filter(
+      ([url, init]) => String(url).endsWith("/progress") && init?.method === "PATCH"
+    );
+    expect(progressPatches).toHaveLength(0);
+  });
+
+  it("hides Mark as done and skips visit reporting when the lesson's module is a draft", async () => {
+    setupProgressFetch({
+      modules: [
+        {
+          _id: "module-1",
+          title: "Draft Module",
+          isPublished: false,
+          lessons: [{ _id: "lesson-1", title: "Limits", isPublished: true }],
+        },
+      ],
+    });
+
+    render(<LessonDetailPage params={makeParams("lesson-1")} />);
+    await screen.findByText("Lesson 1 content");
+
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Mark as done" })).not.toBeInTheDocument();
+    });
+    const progressPatches = (global.fetch as jest.Mock).mock.calls.filter(
+      ([url, init]) => String(url).endsWith("/progress") && init?.method === "PATCH"
+    );
+    expect(progressPatches).toHaveLength(0);
+  });
+
+  it("hides Mark as done when the lesson has no content yet", async () => {
+    setupProgressFetch({
+      lessons: {
+        "lesson-1": {
+          _id: "lesson-1",
+          title: "Empty Failed Lesson",
+          contentType: "text",
+          content: "",
+          isPublished: true,
+          generationStatus: "failed",
+          learningResources: [],
+        },
+      },
+    });
+
+    render(<LessonDetailPage params={makeParams("lesson-1")} />);
+    await screen.findByRole("button", { name: "Retry generation" });
+    expect(screen.queryByRole("button", { name: "Mark as done" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the lesson page working when initial progress fails to load", async () => {
+    setupProgressFetch({ progress: "fail" });
+
+    render(<LessonDetailPage params={makeParams("lesson-1")} />);
+    expect(await screen.findByText("Lesson 1 content")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Mark as done" })).toBeInTheDocument();
   });
 });

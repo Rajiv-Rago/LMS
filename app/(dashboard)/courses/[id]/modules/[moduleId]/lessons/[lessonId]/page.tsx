@@ -3,12 +3,13 @@
 import { useEffect, useState, useRef, useCallback, useMemo, use } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { ChevronDown, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { ArrowRight, CheckCircle2, ChevronDown, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import MarkdownContent, { slugify } from "@/components/ui/MarkdownContent";
 import YouTubeVideoPicker from "@/components/lesson/YouTubeVideoPicker";
 import ContentGenerationSkeleton from "@/components/lesson/ContentGenerationSkeleton";
 import LessonActions from "@/components/lesson/LessonActions";
 import LearningResources from "@/components/lesson/LearningResources";
+import { LessonDoneMark } from "@/components/course/CourseProgressBar";
 import Dialog from "@/components/ui/Dialog";
 import type { LearningResource } from "@/lib/ai/services/learningResources";
 import FeedbackSection from "@/components/lesson/FeedbackSection";
@@ -16,6 +17,11 @@ import Button from "@/components/ui/Button";
 import { Skeleton, SkeletonText } from "@/components/ui/Skeleton";
 import { useTutorFocus } from "@/components/tutor/FloatingTutor";
 import { useToast } from "@/lib/hooks/useToast";
+import {
+  lessonHref,
+  updateLessonProgress,
+  useCourseProgress,
+} from "@/lib/hooks/useCourseProgress";
 import { useBreadcrumbs } from "@/components/nav/breadcrumbs";
 
 interface YouTubeMetadata {
@@ -53,12 +59,26 @@ interface Permissions {
 interface ModuleLesson {
   _id: string;
   title: string;
+  isPublished?: boolean;
 }
 
 interface ModuleData {
   _id: string;
   title: string;
+  isPublished?: boolean;
   lessons: ModuleLesson[];
+}
+
+function lessonHasContent(lesson: Lesson, generating: boolean): boolean {
+  if (generating || lesson.generationStatus === "generating") return false;
+  if (lesson.contentType === "video") {
+    return Boolean(lesson.videoUrl?.trim() || lesson.content?.trim());
+  }
+  if (lesson.contentType === "file") {
+    return Boolean(lesson.fileUrl?.trim() || lesson.content?.trim());
+  }
+  if (lesson.generationStatus === "skeleton") return false;
+  return Boolean(lesson.content?.trim());
 }
 
 export default function LessonDetailPage({
@@ -78,6 +98,7 @@ export default function LessonDetailPage({
   const savingRef = useRef(false);
   const [saveError, setSaveError] = useState("");
   const [modules, setModules] = useState<ModuleData[]>([]);
+  const [modulesLoadedCourseId, setModulesLoadedCourseId] = useState<string | null>(null);
   const [moduleNavOpen, setModuleNavOpen] = useState(false);
   const [moduleNavHidden, setModuleNavHidden] = useState(false);
   const [moduleNavWidth, setModuleNavWidth] = useState(208);
@@ -110,6 +131,22 @@ export default function LessonDetailPage({
   const abortRef = useRef<AbortController | null>(null);
   const toast = useToast();
 
+  // Lesson progress state
+  const lessonKey = `${id}:${moduleId}:${lessonId}`;
+  const activeLessonKeyRef = useRef(lessonKey);
+  useEffect(() => {
+    activeLessonKeyRef.current = lessonKey;
+  }, [lessonKey]);
+  const { progress, setProgress } = useCourseProgress(id);
+  const visitedLessonKeyRef = useRef<string | null>(null);
+  const savingProgressKeyRef = useRef<string | null>(null);
+  const [savingProgressKey, setSavingProgressKey] = useState<string | null>(null);
+  const progressSeqRef = useRef(0);
+  const [statusAnnouncement, setStatusAnnouncement] = useState<{
+    key: string;
+    message: string;
+  } | null>(null);
+
   // Cleanup on unmount
   useEffect(() => {
     return () => {
@@ -119,15 +156,18 @@ export default function LessonDetailPage({
   }, []);
 
   const fetchLesson = useCallback(async () => {
+    const requestKey = `${id}:${moduleId}:${lessonId}`;
     try {
       const res = await fetch(
         `/api/courses/${id}/modules/${moduleId}/lessons/${lessonId}`
       );
+      if (activeLessonKeyRef.current !== requestKey) return;
       if (!res.ok) {
         router.push(`/courses/${id}/overview`);
         return;
       }
       const data = await res.json();
+      if (activeLessonKeyRef.current !== requestKey) return;
       setLesson(data.lesson);
       setPermissions(data.permissions);
       setIsOwnedCourse(!!data.isOwnedCourse);
@@ -142,7 +182,9 @@ export default function LessonDetailPage({
     } catch {
       /* ignore */
     } finally {
-      setLoading(false);
+      if (activeLessonKeyRef.current === requestKey) {
+        setLoading(false);
+      }
     }
   }, [id, moduleId, lessonId, router]);
 
@@ -160,18 +202,24 @@ export default function LessonDetailPage({
 
   // Fetch modules for sidebar navigation
   useEffect(() => {
+    let active = true;
     async function fetchModules() {
       try {
         const res = await fetch(`/api/courses/${id}/modules`);
-        if (res.ok) {
+        if (active && res.ok) {
           const data = await res.json();
           setModules(data.modules || []);
         }
       } catch {
         /* ignore */
+      } finally {
+        if (active) setModulesLoadedCourseId(id);
       }
     }
     fetchModules();
+    return () => {
+      active = false;
+    };
   }, [id]);
 
   // Fetch AI credits when permissions are available
@@ -529,6 +577,74 @@ export default function LessonDetailPage({
   }, [lesson, lessonId, permissions, generating, swapping, handleRefreshResources]);
 
   const currentModule = modules.find((m) => m._id === moduleId);
+  const modulesLoaded = modulesLoadedCourseId === id;
+  const isModuleDraft = currentModule?.isPublished === false;
+  const waitingForModuleCheck = Boolean(permissions?.canEdit) && !modulesLoaded;
+  const isCurrentLessonPublished = Boolean(
+    lesson && lesson._id === lessonId && lesson.isPublished !== false
+  );
+  const isPublishedForProgress =
+    isCurrentLessonPublished && !isModuleDraft && !waitingForModuleCheck;
+
+  // Report a visit once per opened published lesson, after it has loaded.
+  useEffect(() => {
+    if (!isPublishedForProgress) return;
+    if (visitedLessonKeyRef.current === lessonKey) return;
+
+    visitedLessonKeyRef.current = lessonKey;
+    const requestKey = lessonKey;
+    const seqAtStart = progressSeqRef.current;
+
+    void updateLessonProgress(id, moduleId, lessonId, { visited: true }).then(
+      (result) => {
+        if (!result.ok) return;
+        if (activeLessonKeyRef.current !== requestKey) return;
+        if (progressSeqRef.current !== seqAtStart) return;
+        if (savingProgressKeyRef.current === requestKey) return;
+        setProgress(result.data.progress);
+      }
+    );
+  }, [id, moduleId, lessonId, lessonKey, isPublishedForProgress, setProgress]);
+
+  const handleSetLessonDone = async (nextDone: boolean) => {
+    if (savingProgressKeyRef.current === lessonKey) return;
+
+    const requestKey = lessonKey;
+    savingProgressKeyRef.current = requestKey;
+    setSavingProgressKey(requestKey);
+    const seq = ++progressSeqRef.current;
+
+    const result = await updateLessonProgress(id, moduleId, lessonId, {
+      done: nextDone,
+    });
+
+    if (savingProgressKeyRef.current === requestKey) {
+      savingProgressKeyRef.current = null;
+      setSavingProgressKey(null);
+    }
+
+    if (activeLessonKeyRef.current !== requestKey || progressSeqRef.current !== seq) {
+      return;
+    }
+
+    if (!result.ok) {
+      toast.error(result.error);
+      return;
+    }
+
+    setProgress(result.data.progress);
+    setStatusAnnouncement({
+      key: requestKey,
+      message: result.data.done
+        ? "Lesson marked as done."
+        : "Lesson marked as not done.",
+    });
+  };
+
+  const completedLessonIds = useMemo(
+    () => new Set(progress?.completedLessonIds ?? []),
+    [progress?.completedLessonIds]
+  );
 
   // Prev/next across the whole course, in module order
   const flatLessons = modules.flatMap((m) =>
@@ -642,6 +758,11 @@ export default function LessonDetailPage({
   const isFailed = lesson.generationStatus === "failed";
   const isAITextLesson = lesson.contentType === "text" && isOwnedCourse;
 
+  const canMarkProgress =
+    isPublishedForProgress && lessonHasContent(lesson, generating);
+  const isLessonDone = completedLessonIds.has(lessonId);
+  const isSavingProgress = savingProgressKey === lessonKey;
+
   const renderModuleLessonList = () => {
     if (!currentModule) return null;
     return (
@@ -650,13 +771,14 @@ export default function LessonDetailPage({
           <li key={l._id}>
             <Link
               href={`/courses/${id}/modules/${moduleId}/lessons/${l._id}`}
-              className={`block px-3 py-2 text-sm rounded-md truncate min-h-[44px] flex items-center ${
+              className={`px-3 py-2 text-sm rounded-md min-h-[44px] flex items-center justify-between gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                 l._id === lessonId
                   ? "bg-indigo-50 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-200 font-medium"
                   : "text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
               }`}
             >
-              {l.title}
+              <span className="truncate">{l.title}</span>
+              {completedLessonIds.has(l._id) && <LessonDoneMark />}
             </Link>
           </li>
         ))}
@@ -665,7 +787,7 @@ export default function LessonDetailPage({
   };
 
   return (
-    <div className="max-w-7xl mx-auto space-y-6">
+    <div className="max-w-7xl mx-auto space-y-6 pb-20 lg:pb-8">
       <div>
         <Link
           href={`/courses/${id}/overview`}
@@ -1096,6 +1218,93 @@ export default function LessonDetailPage({
                     )}
 
                   </>
+                )}
+
+                {canMarkProgress && (
+                  <div className="mt-8 pt-6 border-t border-zinc-200 dark:border-zinc-800 space-y-4">
+                    <div role="status" aria-live="polite" className="sr-only">
+                      {statusAnnouncement?.key === lessonKey
+                        ? statusAnnouncement.message
+                        : ""}
+                    </div>
+
+                    {isLessonDone ? (
+                      <div className="space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/30 px-4 py-3">
+                          <div className="flex items-center gap-2 text-sm font-medium text-emerald-800 dark:text-emerald-200">
+                            <CheckCircle2
+                              className="w-5 h-5 text-emerald-500 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span>Lesson done</span>
+                          </div>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => handleSetLessonDone(false)}
+                            disabled={isSavingProgress}
+                            className="min-h-[44px] sm:min-h-[36px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                          >
+                            {isSavingProgress ? "Saving..." : "Undo"}
+                          </Button>
+                        </div>
+
+                        {progress?.isComplete ? (
+                          <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-800/50 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                            <div>
+                              <p className="text-sm font-semibold text-zinc-900 dark:text-white">
+                                Course complete
+                              </p>
+                              <p className="text-sm text-zinc-600 dark:text-zinc-400">
+                                You have finished every lesson in this course.
+                              </p>
+                            </div>
+                            <Link
+                              href={`/courses/${id}/overview`}
+                              className="inline-flex items-center justify-center min-h-[44px] rounded-lg px-4 py-2 text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-500 transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-zinc-900"
+                            >
+                              Back to course overview
+                            </Link>
+                          </div>
+                        ) : (
+                          progress?.continueLesson &&
+                          progress.continueLesson.lessonId !== lessonId && (
+                            <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-800/50 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                              <div className="min-w-0">
+                                <p className="text-xs font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                                  Next up
+                                </p>
+                                <p className="text-sm font-medium text-zinc-900 dark:text-white truncate">
+                                  {progress.continueLesson.title}
+                                </p>
+                              </div>
+                              <Link
+                                href={lessonHref(id, progress.continueLesson)}
+                                className="inline-flex items-center justify-center gap-2 min-h-[44px] rounded-lg px-4 py-2 text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-500 transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-zinc-900"
+                              >
+                                <span className="truncate">
+                                  Next: {progress.continueLesson.title}
+                                </span>
+                                <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+                              </Link>
+                            </div>
+                          )
+                        )}
+                      </div>
+                    ) : (
+                      <div>
+                        <Button
+                          type="button"
+                          onClick={() => handleSetLessonDone(true)}
+                          disabled={isSavingProgress}
+                          className="w-full sm:w-auto min-h-[44px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-zinc-900"
+                        >
+                          {isSavingProgress ? "Saving..." : "Mark as done"}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
                 )}
 
                     <LearningResources

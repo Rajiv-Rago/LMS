@@ -17,6 +17,13 @@ An intake request is counted before it may call a model: starting an intake, cho
 - Enforced in: `lib/ai/rateLimit.ts`, the AI routes and `app/api/courses/diagnostic/route.ts`.
 - Tested in: `lib/ai/rateLimit.test.ts` ("allows %s for %s up to %i a day"), `app/api/courses/diagnostic/route.test.ts` ("counts each request that may call a model, and no others", "lets only one of several concurrent requests take the last use"), `__tests__/integration/courses/generationReliability.test.ts` ("charges only for pending lessons in a module with mixed states", "does not charge when the lesson is already being generated"), `__tests__/integration/queue/generationRedesign.test.ts` ("refuses a single request for an empty lesson that bulk will generate"), `app/api/courses/ai/[courseId]/lessons/[lessonId]/resources/route.test.ts` ("finds the first set for free even when credits are exhausted").
 
+## Tutor history
+
+The provider gets the newest messages of a chat, at most 20 and 24,000 characters, starting with a user message. The current question is always sent in full. The stored chat and what the learner sees are unchanged. A chat that reaches 8 MB of message text takes no more questions; the learner is asked to start a new one.
+
+- Enforced in: `lib/ai/services/tutorHistory.ts` and `app/api/ai/chat/route.ts`.
+- Tested in: `lib/ai/services/tutorHistory.test.ts` ("keeps the newest messages within 20, starting with a user message", "stays within 24,000 characters"), `app/api/ai/chat/route.test.ts` ("asks for a new chat when the stored one is full, without using a question").
+
 ## Refunds
 
 Course, module and course-wide generation refund credits for work that never reached the queue. A single lesson request cancelled before the provider call is refunded.

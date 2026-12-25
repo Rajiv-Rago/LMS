@@ -74,6 +74,8 @@ export default function LessonDetailPage({
   const [isOwnedCourse, setIsOwnedCourse] = useState(false);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
   const [modules, setModules] = useState<ModuleData[]>([]);
   const [moduleNavOpen, setModuleNavOpen] = useState(false);
   const [moduleNavHidden, setModuleNavHidden] = useState(false);
@@ -202,12 +204,43 @@ export default function LessonDetailPage({
     return res;
   };
 
+  const openEditor = () => {
+    if (lesson) {
+      setFormData({
+        title: lesson.title,
+        contentType: lesson.contentType,
+        content: lesson.content || "",
+        videoUrl: lesson.videoUrl || "",
+        fileUrl: lesson.fileUrl || "",
+        aiContext: lesson.aiContext || "",
+      });
+    }
+    setSaveError("");
+    setEditing(true);
+  };
+
   const handleSave = async () => {
+    if (saving) return;
+    setSaving(true);
+    setSaveError("");
     try {
       const res = await patchLesson(formData);
-      if (res.ok) setEditing(false);
+      if (res.ok) {
+        setEditing(false);
+        toast.success("Lesson saved");
+      } else {
+        const data = await res.json().catch(() => null);
+        const message =
+          (typeof data?.error === "string" && data.error.trim()) ||
+          "Failed to save lesson. Please try again.";
+        setSaveError(message);
+      }
     } catch {
-      /* ignore */
+      setSaveError(
+        "Could not save lesson. Check your connection and try again."
+      );
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -711,10 +744,14 @@ export default function LessonDetailPage({
             {editing && permissions?.canEdit ? (
               <div className="space-y-4">
                 <div>
-                  <label className="block text-sm font-medium text-zinc-700 dark:text-zinc-300">
+                  <label
+                    htmlFor="lesson-title"
+                    className="block text-sm font-medium text-zinc-700 dark:text-zinc-300"
+                  >
                     Title
                   </label>
                   <input
+                    id="lesson-title"
                     type="text"
                     value={formData.title}
                     onChange={(e) =>
@@ -725,10 +762,14 @@ export default function LessonDetailPage({
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-zinc-700 dark:text-zinc-300">
+                  <label
+                    htmlFor="lesson-content-type"
+                    className="block text-sm font-medium text-zinc-700 dark:text-zinc-300"
+                  >
                     Content Type
                   </label>
                   <select
+                    id="lesson-content-type"
                     value={formData.contentType}
                     onChange={(e) =>
                       setFormData({
@@ -745,10 +786,14 @@ export default function LessonDetailPage({
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-zinc-700 dark:text-zinc-300">
+                  <label
+                    htmlFor="lesson-content"
+                    className="block text-sm font-medium text-zinc-700 dark:text-zinc-300"
+                  >
                     Content
                   </label>
                   <textarea
+                    id="lesson-content"
                     rows={10}
                     value={formData.content}
                     onChange={(e) =>
@@ -761,10 +806,14 @@ export default function LessonDetailPage({
 
                 {formData.contentType === "video" && (
                   <div>
-                    <label className="block text-sm font-medium text-zinc-700 dark:text-zinc-300">
+                    <label
+                      htmlFor="lesson-video-url"
+                      className="block text-sm font-medium text-zinc-700 dark:text-zinc-300"
+                    >
                       Video URL
                     </label>
                     <input
+                      id="lesson-video-url"
                       type="url"
                       value={formData.videoUrl}
                       onChange={(e) =>
@@ -778,10 +827,14 @@ export default function LessonDetailPage({
 
                 {formData.contentType === "file" && (
                   <div>
-                    <label className="block text-sm font-medium text-zinc-700 dark:text-zinc-300">
+                    <label
+                      htmlFor="lesson-file-url"
+                      className="block text-sm font-medium text-zinc-700 dark:text-zinc-300"
+                    >
                       File URL
                     </label>
                     <input
+                      id="lesson-file-url"
                       type="url"
                       value={formData.fileUrl}
                       onChange={(e) =>
@@ -794,10 +847,14 @@ export default function LessonDetailPage({
                 )}
 
                 <div>
-                  <label className="block text-sm font-medium text-zinc-700 dark:text-zinc-300">
+                  <label
+                    htmlFor="lesson-ai-context"
+                    className="block text-sm font-medium text-zinc-700 dark:text-zinc-300"
+                  >
                     AI Context (for AI Tutor)
                   </label>
                   <textarea
+                    id="lesson-ai-context"
                     rows={3}
                     value={formData.aiContext}
                     onChange={(e) =>
@@ -808,11 +865,27 @@ export default function LessonDetailPage({
                   />
                 </div>
 
+                {saveError && (
+                  <div
+                    role="alert"
+                    className="rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 px-4 py-3 text-sm text-red-700 dark:text-red-300"
+                  >
+                    {saveError}
+                  </div>
+                )}
+
                 <div className="flex flex-col sm:flex-row gap-2">
-                  <Button onClick={handleSave}>
-                    Save Changes
+                  <Button onClick={handleSave} disabled={saving}>
+                    {saving ? "Saving..." : "Save Changes"}
                   </Button>
-                  <Button variant="ghost" onClick={() => setEditing(false)}>
+                  <Button
+                    variant="ghost"
+                    disabled={saving}
+                    onClick={() => {
+                      setSaveError("");
+                      setEditing(false);
+                    }}
+                  >
                     Cancel
                   </Button>
                 </div>
@@ -838,7 +911,7 @@ export default function LessonDetailPage({
                       <LessonActions
                         disabled={generating || swapping || refreshingResources || lesson.generationStatus === "generating"}
                         actions={[
-                          ...(permissions?.canEdit ? [{ label: "Edit", onSelect: () => setEditing(true) }, { label: "Delete", onSelect: handleDelete }] : []),
+                          ...(permissions?.canEdit ? [{ label: "Edit", onSelect: openEditor }, { label: "Delete", onSelect: handleDelete }] : []),
                           ...(canFeedback && isAITextLesson && (isCompleted || isFailed) ? [{ label: "Improve this lesson", onSelect: () => setShowFeedback(true) }] : []),
                           ...(permissions?.canEdit && isOwnedCourse && lesson.contentType === "text" ? [{ label: "Replace with YouTube video", onSelect: () => setShowVideoPicker(true) }] : []),
                           ...(permissions?.canEdit && isOwnedCourse && lesson.contentType === "video" ? [{ label: "Replace with AI text", onSelect: handleConvertToText }] : []),

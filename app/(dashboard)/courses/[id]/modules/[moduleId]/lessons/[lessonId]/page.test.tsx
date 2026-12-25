@@ -296,4 +296,132 @@ describe("lesson actions and resource refresh", () => {
     expect(screen.getByRole("link", { name: "Practice" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Refresh resources/ })).toBeEnabled();
   });
+
+  it("shows the server error, keeps typed edits open, and re-enables save on a failed save", async () => {
+    const defaultFetch = global.fetch as jest.Mock;
+    const fallback = defaultFetch.getMockImplementation()!;
+    defaultFetch.mockImplementation(async (url, init) => {
+      if (init?.method === "PATCH") {
+        return jsonResponse({ error: "Video URL must be a valid http(s) URL" }, 400);
+      }
+      return fallback(url, init);
+    });
+
+    render(<LessonDetailPage params={params} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Lesson actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
+
+    const titleInput = screen.getByDisplayValue("Limits");
+    const contentInput = screen.getByDisplayValue("Original body");
+    fireEvent.change(titleInput, { target: { value: "Edited Limits" } });
+    fireEvent.change(contentInput, { target: { value: "Unsaved draft text" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Video URL must be a valid http(s) URL"
+    );
+    expect(screen.getByDisplayValue("Edited Limits")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("Unsaved draft text")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save Changes" })).toBeEnabled();
+  });
+
+  it("shows a fallback error, keeps typed edits open, and re-enables save on a network failure", async () => {
+    const defaultFetch = global.fetch as jest.Mock;
+    const fallback = defaultFetch.getMockImplementation()!;
+    defaultFetch.mockImplementation(async (url, init) => {
+      if (init?.method === "PATCH") {
+        throw new TypeError("Failed to fetch");
+      }
+      return fallback(url, init);
+    });
+
+    render(<LessonDetailPage params={params} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Lesson actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
+
+    fireEvent.change(screen.getByDisplayValue("Limits"), {
+      target: { value: "Offline Title" },
+    });
+    fireEvent.change(screen.getByDisplayValue("Original body"), {
+      target: { value: "Offline draft" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/could not save lesson/i);
+    expect(screen.getByDisplayValue("Offline Title")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("Offline draft")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save Changes" })).toBeEnabled();
+  });
+
+  it("shows a fallback error when the server fails without an error message", async () => {
+    const defaultFetch = global.fetch as jest.Mock;
+    const fallback = defaultFetch.getMockImplementation()!;
+    defaultFetch.mockImplementation(async (url, init) => {
+      if (init?.method === "PATCH") {
+        return {
+          ok: false,
+          status: 500,
+          json: async () => {
+            throw new SyntaxError("Unexpected token");
+          },
+          headers: { get: () => null },
+        };
+      }
+      return fallback(url, init);
+    });
+
+    render(<LessonDetailPage params={params} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Lesson actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
+
+    fireEvent.change(screen.getByDisplayValue("Original body"), {
+      target: { value: "Kept content" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Failed to save lesson. Please try again."
+    );
+    expect(screen.getByDisplayValue("Kept content")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save Changes" })).toBeEnabled();
+  });
+
+  it("saves edited lesson changes, keeps cleared links as empty strings, and closes the editor", async () => {
+    currentLesson = {
+      ...currentLesson,
+      contentType: "video",
+      videoUrl: "https://www.youtube.com/embed/abc",
+    };
+
+    render(<LessonDetailPage params={params} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Lesson actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
+
+    fireEvent.change(screen.getByDisplayValue("Limits"), {
+      target: { value: "Saved Title" },
+    });
+    fireEvent.change(screen.getByDisplayValue("https://www.youtube.com/embed/abc"), {
+      target: { value: "" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    expect(await screen.findByRole("heading", { name: "Saved Title" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save Changes" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    const patchCall = (global.fetch as jest.Mock).mock.calls.find(
+      ([, init]) => init?.method === "PATCH"
+    );
+    expect(patchCall).toBeDefined();
+    expect(JSON.parse(String(patchCall[1].body))).toEqual(
+      expect.objectContaining({
+        title: "Saved Title",
+        videoUrl: "",
+        fileUrl: "",
+      })
+    );
+  });
 });

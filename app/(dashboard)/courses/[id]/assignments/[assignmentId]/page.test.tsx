@@ -195,6 +195,70 @@ describe("Assignment page submit payload", () => {
     expect(screen.queryByRole("button", { name: "Publish" })).not.toBeInTheDocument();
   });
 
+  it("still offers Unpublish for an empty quiz stored as published", async () => {
+    const fetchMock = jest.fn(async (_url: unknown, init?: RequestInit) => {
+      if (init?.method === "PATCH") {
+        return {
+          ok: true,
+          json: async () => ({
+            assignment: {
+              _id: "a-empty-pub",
+              title: "Legacy Published Quiz",
+              description: "Stored as published",
+              dueDate: "2030-01-01",
+              points: 100,
+              isPublished: false,
+              assignmentType: "quiz",
+              questions: [],
+            },
+          }),
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          assignment: {
+            _id: "a-empty-pub",
+            title: "Legacy Published Quiz",
+            description: "Stored as published",
+            dueDate: "2030-01-01",
+            points: 100,
+            isPublished: true,
+            assignmentType: "quiz",
+            questions: [],
+          },
+          submission: null,
+          permissions: { canEdit: true, canSubmit: false, canGrade: true },
+        }),
+      };
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    await act(async () => {
+      render(
+        <Suspense fallback={null}>
+          <AssignmentDetailPage
+            params={Promise.resolve({ id: "c1", assignmentId: "a-empty-pub" })}
+          />
+        </Suspense>
+      );
+    });
+
+    expect(screen.getByText("No questions yet")).toBeInTheDocument();
+    const unpublishButton = screen.getByRole("button", { name: "Unpublish" });
+    await act(async () => {
+      fireEvent.click(unpublishButton);
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/courses/c1/assignments/a-empty-pub",
+      expect.objectContaining({
+        method: "PATCH",
+        body: JSON.stringify({ isPublished: false }),
+      })
+    );
+    expect(screen.queryByRole("button", { name: "Publish" })).not.toBeInTheDocument();
+  });
+
   it("shows the server error in a toast when publishing or unpublishing fails", async () => {
     let isPublished = false;
     global.fetch = jest.fn(async (_url: unknown, init?: RequestInit) => {

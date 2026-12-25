@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { CourseProgress } from "@/lib/courseProgress";
 
 export type { CourseProgress };
@@ -92,15 +92,19 @@ export function useCourseProgress(courseId: string, enabled = true) {
     progress: null,
     loaded: false,
   });
+  const writtenVersionByCourseRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
     if (!enabled || !courseId) return;
 
     const controller = new AbortController();
     let active = true;
+    const versionAtStart = writtenVersionByCourseRef.current.get(courseId) ?? 0;
 
     fetchCourseProgress(courseId, controller.signal).then((data) => {
       if (!active) return;
+      const currentVersion = writtenVersionByCourseRef.current.get(courseId) ?? 0;
+      if (currentVersion !== versionAtStart) return;
       setState({ courseId, progress: data, loaded: true });
     });
 
@@ -121,6 +125,8 @@ export function useCourseProgress(courseId: string, enabled = true) {
         | null
         | ((prev: CourseProgress | null) => CourseProgress | null)
     ) => {
+      const currentVersion = writtenVersionByCourseRef.current.get(courseId) ?? 0;
+      writtenVersionByCourseRef.current.set(courseId, currentVersion + 1);
       setState((prev) => {
         const currentProgress = prev.courseId === courseId ? prev.progress : null;
         return {

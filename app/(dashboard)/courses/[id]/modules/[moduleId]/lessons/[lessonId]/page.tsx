@@ -134,18 +134,32 @@ export default function LessonDetailPage({
   // Lesson progress state
   const lessonKey = `${id}:${moduleId}:${lessonId}`;
   const activeLessonKeyRef = useRef(lessonKey);
-  useEffect(() => {
-    activeLessonKeyRef.current = lessonKey;
-  }, [lessonKey]);
-  const { progress, setProgress } = useCourseProgress(id);
+  const {
+    progress,
+    setProgress,
+    loading: progressLoading,
+  } = useCourseProgress(id);
   const visitedLessonKeyRef = useRef<string | null>(null);
   const savingProgressKeyRef = useRef<string | null>(null);
   const [savingProgressKey, setSavingProgressKey] = useState<string | null>(null);
   const progressSeqRef = useRef(0);
+  const markDoneButtonRef = useRef<HTMLButtonElement | null>(null);
+  const undoButtonRef = useRef<HTMLButtonElement | null>(null);
+  const pendingFocusTargetRef = useRef<{
+    key: string;
+    target: "done" | "undo";
+  } | null>(null);
   const [statusAnnouncement, setStatusAnnouncement] = useState<{
     key: string;
     message: string;
   } | null>(null);
+
+  useEffect(() => {
+    activeLessonKeyRef.current = lessonKey;
+    if (pendingFocusTargetRef.current?.key !== lessonKey) {
+      pendingFocusTargetRef.current = null;
+    }
+  }, [lessonKey]);
 
   // Cleanup on unmount
   useEffect(() => {
@@ -610,6 +624,9 @@ export default function LessonDetailPage({
     if (savingProgressKeyRef.current === lessonKey) return;
 
     const requestKey = lessonKey;
+    const oldButton = nextDone
+      ? markDoneButtonRef.current
+      : undoButtonRef.current;
     savingProgressKeyRef.current = requestKey;
     setSavingProgressKey(requestKey);
     const seq = ++progressSeqRef.current;
@@ -632,6 +649,16 @@ export default function LessonDetailPage({
       return;
     }
 
+    const active = document.activeElement;
+    if (active === oldButton || active === document.body || active === null) {
+      pendingFocusTargetRef.current = {
+        key: requestKey,
+        target: result.data.done ? "undo" : "done",
+      };
+    } else {
+      pendingFocusTargetRef.current = null;
+    }
+
     setProgress(result.data.progress);
     setStatusAnnouncement({
       key: requestKey,
@@ -645,6 +672,26 @@ export default function LessonDetailPage({
     () => new Set(progress?.completedLessonIds ?? []),
     [progress?.completedLessonIds]
   );
+
+  const isLessonDone = completedLessonIds.has(lessonId);
+
+  // Move focus to the replacement button after Mark as done <-> Undo swap,
+  // only when focus was on the old button or lost to <body>.
+  useEffect(() => {
+    const pending = pendingFocusTargetRef.current;
+    if (!pending || pending.key !== lessonKey || progressLoading) return;
+    if (pending.target === "undo" && isLessonDone && undoButtonRef.current) {
+      pendingFocusTargetRef.current = null;
+      undoButtonRef.current.focus();
+    } else if (
+      pending.target === "done" &&
+      !isLessonDone &&
+      markDoneButtonRef.current
+    ) {
+      pendingFocusTargetRef.current = null;
+      markDoneButtonRef.current.focus();
+    }
+  }, [isLessonDone, progressLoading, lessonKey]);
 
   // Prev/next across the whole course, in module order
   const flatLessons = modules.flatMap((m) =>
@@ -760,7 +807,6 @@ export default function LessonDetailPage({
 
   const canMarkProgress =
     isPublishedForProgress && lessonHasContent(lesson, generating);
-  const isLessonDone = completedLessonIds.has(lessonId);
   const isSavingProgress = savingProgressKey === lessonKey;
 
   const renderModuleLessonList = () => {
@@ -1228,7 +1274,11 @@ export default function LessonDetailPage({
                         : ""}
                     </div>
 
-                    {isLessonDone ? (
+                    {progressLoading ? (
+                      <div aria-busy="true" className="min-h-[44px] flex items-center">
+                        <Skeleton className="h-[44px] w-full sm:w-36 rounded-lg" />
+                      </div>
+                    ) : isLessonDone ? (
                       <div className="space-y-4">
                         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/30 px-4 py-3">
                           <div className="flex items-center gap-2 text-sm font-medium text-emerald-800 dark:text-emerald-200">
@@ -1239,6 +1289,7 @@ export default function LessonDetailPage({
                             <span>Lesson done</span>
                           </div>
                           <Button
+                            ref={undoButtonRef}
                             type="button"
                             variant="secondary"
                             size="sm"
@@ -1271,21 +1322,20 @@ export default function LessonDetailPage({
                           progress?.continueLesson &&
                           progress.continueLesson.lessonId !== lessonId && (
                             <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-800/50 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                              <div className="min-w-0">
+                              <div className="min-w-0 flex-1">
                                 <p className="text-xs font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
                                   Next up
                                 </p>
-                                <p className="text-sm font-medium text-zinc-900 dark:text-white truncate">
+                                <p className="text-sm font-medium text-zinc-900 dark:text-white break-words">
                                   {progress.continueLesson.title}
                                 </p>
                               </div>
                               <Link
                                 href={lessonHref(id, progress.continueLesson)}
+                                aria-label={`Next lesson: ${progress.continueLesson.title}`}
                                 className="inline-flex items-center justify-center gap-2 min-h-[44px] rounded-lg px-4 py-2 text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-500 transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-zinc-900"
                               >
-                                <span className="truncate">
-                                  Next: {progress.continueLesson.title}
-                                </span>
+                                <span>Next lesson</span>
                                 <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
                               </Link>
                             </div>
@@ -1295,6 +1345,7 @@ export default function LessonDetailPage({
                     ) : (
                       <div>
                         <Button
+                          ref={markDoneButtonRef}
                           type="button"
                           onClick={() => handleSetLessonDone(true)}
                           disabled={isSavingProgress}

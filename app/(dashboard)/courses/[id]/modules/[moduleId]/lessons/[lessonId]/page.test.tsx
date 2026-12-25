@@ -749,11 +749,12 @@ describe("lesson progress", () => {
 
     expect(await screen.findByRole("button", { name: "Undo" })).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent(/marked as done/i);
-    const nextLink = screen.getByRole("link", { name: "Next: Derivatives" });
+    const nextLink = screen.getByRole("link", { name: "Next lesson: Derivatives" });
     expect(nextLink).toHaveAttribute(
       "href",
       "/courses/course-1/modules/module-1/lessons/lesson-2"
     );
+    expect(nextLink).toHaveTextContent(/^Next lesson/);
 
     // Done mark appears in module lesson list with screen-reader text
     const sidebarLink = screen
@@ -1026,6 +1027,333 @@ describe("lesson progress", () => {
 
     render(<LessonDetailPage params={makeParams("lesson-1")} />);
     expect(await screen.findByText("Lesson 1 content")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Mark as done" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Mark as done" })).toBeEnabled();
+  });
+
+  it("hides Mark as done while initial progress GET is pending and ignores a slow GET after a newer mark", async () => {
+    let resolveInitialGet!: (res: Response) => void;
+    let resolveVisit!: (res: Response) => void;
+    const doneProgress = {
+      completedLessonIds: ["lesson-1"],
+      completedCount: 1,
+      totalCount: 2,
+      percent: 50,
+      isComplete: false,
+      continueLesson: { moduleId: "module-1", lessonId: "lesson-2", title: "Derivatives" },
+      lastVisitedAt: "2026-12-26T00:00:00.000Z",
+    };
+
+    setupProgressFetch();
+    const baseFetch = global.fetch as jest.Mock;
+    const baseImpl = baseFetch.getMockImplementation()!;
+    baseFetch.mockImplementation((url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url);
+      if (u === "/api/courses/course-1/progress") {
+        return new Promise<Response>((resolve) => {
+          resolveInitialGet = resolve;
+        });
+      }
+      if (u.endsWith("/progress") && init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body));
+        if (body.visited) {
+          return new Promise<Response>((resolve) => {
+            resolveVisit = resolve;
+          });
+        }
+        return Promise.resolve(
+          jsonResponse({
+            lessonId: "lesson-1",
+            done: true,
+            completedAt: "2026-12-26T00:00:00.000Z",
+            progress: doneProgress,
+          })
+        );
+      }
+      return baseImpl(url, init);
+    });
+
+    render(<LessonDetailPage params={makeParams("lesson-1")} />);
+    expect(await screen.findByText("Lesson 1 content")).toBeInTheDocument();
+
+    // While initial GET (and visit) are still in flight, do not flash Mark as done
+    expect(screen.queryByRole("button", { name: "Mark as done" })).not.toBeInTheDocument();
+
+    // Visit completes first with done: false, unlocking Mark as done
+    resolveVisit(
+      jsonResponse({
+        lessonId: "lesson-1",
+        done: false,
+        completedAt: null,
+        progress: { ...baseProgress, lastVisitedAt: "2026-12-26T00:00:00.000Z" },
+      })
+    );
+    const markButton = await screen.findByRole("button", { name: "Mark as done" });
+    fireEvent.click(markButton);
+    expect(await screen.findByRole("button", { name: "Undo" })).toBeInTheDocument();
+
+    // Now the slow initial GET resolves with stale undone progress; it must NOT overwrite the mark
+    resolveInitialGet(jsonResponse({ ...baseProgress, completedLessonIds: [] }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: "Mark as done" })).not.toBeInTheDocument();
+  });
+
+  it("sends a visit only once per opened lesson even if the lesson re-renders through unpublished and published states", async () => {
+    let savedLesson = {
+      _id: "lesson-1",
+      title: "Limits",
+      contentType: "text",
+      content: "Lesson 1 content",
+      isPublished: true,
+      generationStatus: "completed",
+      learningResources: [
+        {
+          title: "Practice",
+          url: "https://example.com/practice",
+          description: "Practice",
+          type: "exercise",
+          requiresSignup: false,
+        },
+      ],
+    };
+    let patchCount = 0;
+
+    setupProgressFetch();
+    const baseFetch = global.fetch as jest.Mock;
+    const baseImpl = baseFetch.getMockImplementation()!;
+    baseFetch.mockImplementation(async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url);
+      if (u === "/api/courses/course-1/modules/module-1/lessons/lesson-1" && init?.method === "PATCH") {
+        patchCount += 1;
+        savedLesson = { ...savedLesson, isPublished: patchCount !== 1 };
+        return jsonResponse({ lesson: savedLesson });
+      }
+      if (u === "/api/courses/course-1/modules/module-1/lessons/lesson-1") {
+        return jsonResponse({
+          lesson: savedLesson,
+          permissions: { canEdit: true, isSharedWith: false },
+          isOwnedCourse: true,
+        });
+      }
+      return baseImpl(url, init);
+    });
+
+    render(<LessonDetailPage params={makeParams("lesson-1")} />);
+    await screen.findByRole("button", { name: "Mark as done" });
+
+    // Edit & save twice so isPublished flips true -> false -> true on the same opened lesson
+    fireEvent.click(screen.getByRole("button", { name: "Lesson actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Mark as done" })).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Lesson actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    await screen.findByRole("button", { name: "Mark as done" });
+
+    const visitCalls = (global.fetch as jest.Mock).mock.calls.filter(
+      ([url, init]) =>
+        String(url).endsWith("/lessons/lesson-1/progress") &&
+        init?.method === "PATCH" &&
+        JSON.parse(String(init.body)).visited === true
+    );
+    expect(visitCalls).toHaveLength(1);
+  });
+
+  it("drops a late visit response so it cannot overwrite a newer Mark as done", async () => {
+    let resolveVisit!: (res: Response) => void;
+    setupProgressFetch({
+      onProgressPatch: (_url, body) => {
+        if (body.visited) {
+          return new Promise<Response>((resolve) => {
+            resolveVisit = resolve;
+          });
+        }
+        return jsonResponse({
+          lessonId: "lesson-1",
+          done: true,
+          completedAt: "2026-12-26T00:00:00.000Z",
+          progress: {
+            ...baseProgress,
+            completedLessonIds: ["lesson-1"],
+            completedCount: 1,
+            percent: 50,
+            continueLesson: { moduleId: "module-1", lessonId: "lesson-2", title: "Derivatives" },
+          },
+        });
+      },
+    });
+
+    render(<LessonDetailPage params={makeParams("lesson-1")} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Mark as done" }));
+    expect(await screen.findByRole("button", { name: "Undo" })).toBeInTheDocument();
+
+    // Late visit response arrives with stale completedLessonIds: []
+    resolveVisit(
+      jsonResponse({
+        lessonId: "lesson-1",
+        done: false,
+        completedAt: null,
+        progress: { ...baseProgress, completedLessonIds: [] },
+      })
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: "Mark as done" })).not.toBeInTheDocument();
+  });
+
+  it("does not render a Next lesson link when continueLesson points to the current lesson", async () => {
+    setupProgressFetch({
+      onProgressPatch: (_url, body) => {
+        if (body.visited) {
+          return jsonResponse({
+            lessonId: "lesson-1",
+            done: false,
+            completedAt: null,
+            progress: baseProgress,
+          });
+        }
+        return jsonResponse({
+          lessonId: "lesson-1",
+          done: true,
+          completedAt: "2026-12-26T00:00:00.000Z",
+          progress: {
+            ...baseProgress,
+            completedLessonIds: ["lesson-1"],
+            completedCount: 1,
+            percent: 50,
+            isComplete: false,
+            continueLesson: { moduleId: "module-1", lessonId: "lesson-1", title: "Limits" },
+          },
+        });
+      },
+    });
+
+    render(<LessonDetailPage params={makeParams("lesson-1")} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Mark as done" }));
+    expect(await screen.findByRole("button", { name: "Undo" })).toBeInTheDocument();
+    expect(screen.queryByText("Next up")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Next lesson/i })).not.toBeInTheDocument();
+  });
+
+  it("renders a concise Next lesson link with accessible title and wraps long next-lesson titles", async () => {
+    const longTitle =
+      "A Very Long Lesson Title About Multivariable Calculus And Differential Geometry That Should Wrap Cleanly";
+    setupProgressFetch({
+      onProgressPatch: (_url, body) => {
+        if (body.visited) {
+          return jsonResponse({
+            lessonId: "lesson-1",
+            done: false,
+            completedAt: null,
+            progress: baseProgress,
+          });
+        }
+        return jsonResponse({
+          lessonId: "lesson-1",
+          done: true,
+          completedAt: "2026-12-26T00:00:00.000Z",
+          progress: {
+            ...baseProgress,
+            completedLessonIds: ["lesson-1"],
+            completedCount: 1,
+            percent: 50,
+            continueLesson: { moduleId: "module-1", lessonId: "lesson-2", title: longTitle },
+          },
+        });
+      },
+    });
+
+    render(<LessonDetailPage params={makeParams("lesson-1")} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Mark as done" }));
+
+    const nextLink = await screen.findByRole("link", {
+      name: `Next lesson: ${longTitle}`,
+    });
+    expect(nextLink.querySelector("span:not(.sr-only)")).toHaveTextContent("Next lesson");
+    const titleEl = screen.getByText(longTitle);
+    expect(titleEl.className).toContain("break-words");
+  });
+
+  it("moves focus between Mark as done and Undo only when focus was on the old button or body", async () => {
+    let resolveDone!: (res: Response) => void;
+    let deferSecond = false;
+    setupProgressFetch({
+      onProgressPatch: (_url, body) => {
+        if (body.visited) {
+          return jsonResponse({
+            lessonId: "lesson-1",
+            done: false,
+            completedAt: null,
+            progress: baseProgress,
+          });
+        }
+        const makeRes = () =>
+          jsonResponse({
+            lessonId: "lesson-1",
+            done: Boolean(body.done),
+            completedAt: body.done ? "2026-12-26T00:00:00.000Z" : null,
+            progress: {
+              ...baseProgress,
+              completedLessonIds: body.done ? ["lesson-1"] : [],
+              completedCount: body.done ? 1 : 0,
+              percent: body.done ? 50 : 0,
+              continueLesson: body.done
+                ? { moduleId: "module-1", lessonId: "lesson-2", title: "Derivatives" }
+                : { moduleId: "module-1", lessonId: "lesson-1", title: "Limits" },
+            },
+          });
+        if (deferSecond) {
+          return new Promise<Response>((resolve) => {
+            resolveDone = resolve;
+          });
+        }
+        return makeRes();
+      },
+    });
+
+    render(<LessonDetailPage params={makeParams("lesson-1")} />);
+    const markButton = await screen.findByRole("button", { name: "Mark as done" });
+    markButton.focus();
+    fireEvent.click(markButton);
+
+    const undoButton = await screen.findByRole("button", { name: "Undo" });
+    await waitFor(() => expect(undoButton).toHaveFocus());
+
+    // Undo moves focus back to Mark as done
+    fireEvent.click(undoButton);
+    const markButtonAgain = await screen.findByRole("button", { name: "Mark as done" });
+    await waitFor(() => expect(markButtonAgain).toHaveFocus());
+
+    // If the user moves focus elsewhere while saving, do NOT steal focus
+    deferSecond = true;
+    fireEvent.click(markButtonAgain);
+    const backLink = screen.getByRole("link", { name: /Back to course/i });
+    backLink.focus();
+    expect(backLink).toHaveFocus();
+
+    resolveDone(
+      jsonResponse({
+        lessonId: "lesson-1",
+        done: true,
+        completedAt: "2026-12-26T00:00:00.000Z",
+        progress: {
+          ...baseProgress,
+          completedLessonIds: ["lesson-1"],
+          completedCount: 1,
+          percent: 50,
+          continueLesson: { moduleId: "module-1", lessonId: "lesson-2", title: "Derivatives" },
+        },
+      })
+    );
+
+    await screen.findByRole("button", { name: "Undo" });
+    expect(backLink).toHaveFocus();
   });
 });

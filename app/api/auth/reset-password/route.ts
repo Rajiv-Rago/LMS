@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
+import mongoose from "mongoose";
 import { dbConnect } from "@/lib/db";
 import User from "@/lib/models/User";
+import AuthSession from "@/lib/models/AuthSession";
 import { requireCsrf } from "@/lib/auth";
 import { resetPasswordSchema } from "@/lib/validation/authSchemas";
 import { logAuditEvent } from "@/lib/auth/auditLog";
@@ -49,12 +51,32 @@ export async function POST(request: NextRequest) {
     }
 
     // Update password and clear reset fields
+    const storedToken = user.resetPasswordToken;
     user.password = password;
     user.resetPasswordToken = undefined;
     user.resetPasswordExpires = undefined;
     user.failedLoginAttempts = 0;
     user.lockUntil = undefined;
-    await user.save();
+    // Saved in the same write as the password, so it ends every session at once
+    user.$inc("sessionVersion", 1);
+    // A token works once: save only while it is still the stored one
+    user.$where = { resetPasswordToken: storedToken };
+    try {
+      await user.save();
+    } catch (error) {
+      if (!(error instanceof mongoose.Error.DocumentNotFoundError)) throw error;
+      return NextResponse.json(
+        { error: "Invalid or expired reset token" },
+        { status: 400 }
+      );
+    }
+
+    // The sessions are already refused; this only removes them from the registry
+    try {
+      await AuthSession.deleteMany({ userId: user._id });
+    } catch (error) {
+      captureException(error, { operation: "Reset password session cleanup" });
+    }
 
     await logAuditEvent(request, {
       userId: user._id.toString(),

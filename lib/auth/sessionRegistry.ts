@@ -1,22 +1,20 @@
 import crypto from "crypto";
 import { dbConnect } from "@/lib/db";
 import AuthSession from "@/lib/models/AuthSession";
+import User from "@/lib/models/User";
 import { getClientIp } from "@/lib/utils/request";
 
 export const AUTH_SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 const ACTIVITY_UPDATE_INTERVAL_MS = 5 * 60 * 1000;
 
+/**
+ * `sessionVersion` must come from the same read of the user that checked their
+ * credentials, so a sign-in that overlaps a password reset is not accepted.
+ */
 export async function createAuthSession(
   userId: string,
-  request: Request
-): Promise<string>;
-export async function createAuthSession(
-  userId: string,
-  metadata: { ip: string; userAgent: string }
-): Promise<string>;
-export async function createAuthSession(
-  userId: string,
-  source: Request | { ip: string; userAgent: string }
+  source: Request | { ip: string; userAgent: string },
+  sessionVersion = 0
 ): Promise<string> {
   await dbConnect();
 
@@ -35,6 +33,7 @@ export async function createAuthSession(
     userId,
     ip: metadata.ip,
     userAgent: metadata.userAgent,
+    sessionVersion,
     lastActiveAt: now,
     expiresAt: new Date(now.getTime() + AUTH_SESSION_MAX_AGE_SECONDS * 1000),
   });
@@ -57,6 +56,11 @@ export async function validateAuthSession(
   });
 
   if (!session) return false;
+
+  const user = await User.findById(userId).select("sessionVersion");
+  if (!user || (user.sessionVersion ?? 0) !== session.sessionVersion) {
+    return false;
+  }
 
   if (
     updateActivity &&

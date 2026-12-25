@@ -9,6 +9,7 @@ import { createAIProvider, resolveProvider } from "@/lib/ai";
 import { AITier, AIProviderName } from "@/lib/ai/types";
 import { getUserAIPreferences } from "@/lib/ai/utils/userPreferences";
 import { AITutorService } from "@/lib/ai/services/tutor";
+import { isConversationFull, windowTutorHistory } from "@/lib/ai/services/tutorHistory";
 import { aiTierSchema, aiProviderSchema } from "@/lib/validation/aiSchemas";
 import { enforceAIRateLimit, addRateLimitHeaders } from "@/lib/ai/rateLimit";
 import { captureException } from "@/lib/logger";
@@ -92,6 +93,23 @@ export async function POST(request: NextRequest) {
       if (invalidSessionId) return invalidSessionId;
     }
 
+    let session = sessionId
+      ? await AIChatSession.findOne({ _id: sessionId, user: user.userId, course: courseId })
+      : await AIChatSession.findOne({ user: user.userId, course: courseId, isActive: true }).sort({ updatedAt: -1 });
+
+    if (sessionId && !session) {
+      return NextResponse.json(
+        { error: "Chat session not found" },
+        { status: 404 }
+      );
+    }
+    if (session && isConversationFull(session.messages)) {
+      return NextResponse.json(
+        { error: "This chat is full. Start a new chat to keep asking questions." },
+        { status: 409 }
+      );
+    }
+
     // Rate limit check (after verifying course and context permissions)
     const subTier = user.role === "admin" ? "admin" as const : user.subscriptionTier;
     const rateCheck = await enforceAIRateLimit(user.userId, subTier, "questions");
@@ -122,23 +140,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    let session;
-    if (sessionId) {
-      session = await AIChatSession.findOne({
-        _id: sessionId,
-        user: user.userId,
-        course: courseId,
-      });
-
-      if (!session) {
-        return NextResponse.json(
-          { error: "Chat session not found" },
-          { status: 404 }
-        );
-      }
-    } else {
-      session = await AIChatSession.findOne({ user: user.userId, course: courseId, isActive: true }).sort({ updatedAt: -1 });
-      if (!session) session = await AIChatSession.create({
+    if (!session) {
+      session = await AIChatSession.create({
         user: user.userId,
         course: courseId,
         lesson: pageContext?.type === "lesson" ? pageContext.entityId : lessonId,
@@ -166,7 +169,7 @@ export async function POST(request: NextRequest) {
       content: m.content,
     }));
 
-    const response = await tutorService.chat(conversationHistory, context);
+    const response = await tutorService.chat(windowTutorHistory(conversationHistory), context);
 
     session.messages.push({
       role: "assistant",

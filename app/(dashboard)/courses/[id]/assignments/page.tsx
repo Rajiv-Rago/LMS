@@ -14,6 +14,7 @@ import CourseAccessNotice, {
   resolveAccessStateFromCourse,
 } from "@/components/course/CourseAccessNotice";
 import { ClipboardList } from "lucide-react";
+import { isEmptyQuiz } from "@/lib/utils/quizAvailability";
 
 type AssignmentType = "standard" | "quiz" | "project";
 
@@ -25,6 +26,7 @@ interface Assignment {
   points: number;
   isPublished: boolean;
   assignmentType?: AssignmentType;
+  questions?: unknown[];
   module?: { title: string };
 }
 
@@ -341,7 +343,7 @@ export default function AssignmentsPage({
           {formData.assignmentType === "quiz" && (
             <div className="p-3 bg-violet-50 dark:bg-violet-900/20 rounded-lg">
               <p className="text-sm text-violet-700 dark:text-violet-300">
-                After creating, edit the assignment to add quiz questions.
+                New quizzes stay as drafts and remain hidden from learners until they have questions.
               </p>
             </div>
           )}
@@ -394,16 +396,19 @@ export default function AssignmentsPage({
             {filteredAssignments.map((assignment) => {
               const isPastDue = new Date(assignment.dueDate) < new Date();
               const assignmentType = assignment.assignmentType || "standard";
+              const showNoQuestionsLabel =
+                Boolean(isInstructorOrOwner) &&
+                isEmptyQuiz({ assignmentType, questions: assignment.questions });
 
               return (
                 <Link
                   key={assignment._id}
                   href={`/courses/${id}/assignments/${assignment._id}`}
-                  className="block bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-800 p-4 hover:border-indigo-500 transition-colors"
+                  className="block bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-800 p-4 hover:border-indigo-500 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                 >
-                  <div className="flex items-start justify-between">
-                    <div>
-                      <div className="flex items-center gap-2">
+                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
                         <h3 className="text-base font-semibold text-zinc-900 dark:text-white">
                           {assignment.title}
                         </h3>
@@ -415,6 +420,11 @@ export default function AssignmentsPage({
                         {assignmentType === "project" && (
                           <span className="px-2 py-0.5 text-xs bg-green-100 dark:bg-green-900/50 text-green-700 dark:text-green-300 rounded">
                             Project
+                          </span>
+                        )}
+                        {showNoQuestionsLabel && (
+                          <span className="px-2 py-0.5 text-xs bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300 rounded">
+                            No questions yet
                           </span>
                         )}
                         {!assignment.isPublished && (
@@ -432,7 +442,7 @@ export default function AssignmentsPage({
                         {assignment.description}
                       </p>
                     </div>
-                    <div className="text-right">
+                    <div className="sm:text-right shrink-0">
                       <p className="font-medium text-zinc-900 dark:text-white">
                         {assignment.points} pts
                       </p>

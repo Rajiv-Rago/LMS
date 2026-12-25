@@ -58,3 +58,9 @@ it('rejects unpublished assignment for non-editors even when assignment reading 
   const context = await resolveTutorContext(course as never, { type: 'assignment', entityId: validId }, true, true);
   expect(context.pageTitle).toBe('Draft Quiz');
 });
+it('treats a quiz with no questions as unpublished for non-editors', async () => {
+  (Assignment.findOne as jest.Mock).mockResolvedValue({ title: 'Module test', assignmentType: 'quiz', questions: [], isPublished: true });
+  await expect(resolveTutorContext(course as never, { type: 'assignment', entityId: validId }, false, true)).rejects.toThrow('Assignment not found');
+  const context = await resolveTutorContext(course as never, { type: 'assignment', entityId: validId }, true);
+  expect(context.pageTitle).toBe('Module test');
+});

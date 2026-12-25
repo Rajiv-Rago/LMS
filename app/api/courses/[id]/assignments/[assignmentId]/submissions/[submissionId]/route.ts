@@ -10,6 +10,7 @@ import {
   sanitizeSubmissionForViewer,
 } from "@/lib/utils/quizGrader";
 import { captureException } from "@/lib/logger";
+import { isPublishedForLearners } from "@/lib/utils/quizAvailability";
 import { sendNotification } from "@/lib/notifications";
 
 const gradeSubmissionSchema = z.object({
@@ -55,7 +56,7 @@ export async function GET(
       course: id,
     });
 
-    if (!assignment || (!assignment.isPublished && !perms.canEdit)) {
+    if (!assignment || (!isPublishedForLearners(assignment) && !perms.canEdit)) {
       return NextResponse.json(
         { error: "Assignment not found" },
         { status: 404 }

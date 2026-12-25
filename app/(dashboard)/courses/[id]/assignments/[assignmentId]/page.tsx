@@ -5,6 +5,8 @@ import Link from "next/link";
 import { FileUploader, FileList, InstructionsViewer } from "@/components/project";
 import { Skeleton, SkeletonText } from "@/components/ui/Skeleton";
 import Button from "@/components/ui/Button";
+import { useToast } from "@/lib/hooks/useToast";
+import { isEmptyQuiz } from "@/lib/utils/quizAvailability";
 import CourseAccessNotice, {
   type CourseAccessCheckPayload,
   type CourseAccessState,
@@ -80,6 +82,7 @@ export default function AssignmentDetailPage({
   params: Promise<{ id: string; assignmentId: string }>;
 }) {
   const { id, assignmentId } = use(params);
+  const toast = useToast();
   const [assignment, setAssignment] = useState<Assignment | null>(null);
   const [submission, setSubmission] = useState<Submission | null>(null);
   const [maxUploadBytes, setMaxUploadBytes] = useState(0);
@@ -88,6 +91,7 @@ export default function AssignmentDetailPage({
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [publishing, setPublishing] = useState(false);
   const [formData, setFormData] = useState({
     content: "",
     url: "",
@@ -175,18 +179,38 @@ export default function AssignmentDetailPage({
   };
 
   const handlePublish = async () => {
+    if (!assignment || publishing) return;
+    setPublishing(true);
+    const nextPublished = !assignment.isPublished;
     try {
       const res = await fetch(`/api/courses/${id}/assignments/${assignmentId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
-        body: JSON.stringify({ isPublished: !assignment?.isPublished }),
+        body: JSON.stringify({ isPublished: nextPublished }),
       });
 
       if (res.ok) {
         const data = await res.json();
         setAssignment(data.assignment);
+        toast.success(nextPublished ? "Assignment published" : "Assignment unpublished");
+      } else {
+        const data = await res.json().catch(() => null);
+        const message =
+          (typeof data?.error === "string" && data.error.trim()) ||
+          (nextPublished
+            ? "Failed to publish assignment"
+            : "Failed to unpublish assignment");
+        toast.error(message);
       }
-    } catch { }
+    } catch {
+      toast.error(
+        nextPublished
+          ? "Failed to publish assignment"
+          : "Failed to unpublish assignment"
+      );
+    } finally {
+      setPublishing(false);
+    }
   };
 
   if (loading) {
@@ -219,13 +243,18 @@ export default function AssignmentDetailPage({
   if (!assignment) return null;
 
   const isPastDue = new Date(assignment.dueDate) < new Date();
+  const emptyQuiz = isEmptyQuiz({
+    assignmentType: assignment.assignmentType || "standard",
+    questions: assignment.questions,
+  });
+  const canTogglePublish = !emptyQuiz || assignment.isPublished;
   const canSubmitNow =
     permissions?.canSubmit &&
     assignment.isPublished &&
     submission?.status !== "graded";
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
+    <div className="max-w-4xl mx-auto space-y-6 pb-20 lg:pb-8">
       <div className="mb-6">
         <Link
           href={`/courses/${id}/assignments`}
@@ -237,9 +266,9 @@ export default function AssignmentDetailPage({
 
       {/* Assignment Details */}
       <div className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-800 p-6">
-        <div className="flex items-start justify-between">
-          <div>
-            <div className="flex items-center gap-2">
+        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-2xl font-bold text-zinc-900 dark:text-white">
                 {assignment.title}
               </h1>
@@ -253,13 +282,18 @@ export default function AssignmentDetailPage({
                   Project
                 </span>
               )}
+              {permissions?.canEdit && emptyQuiz && (
+                <span className="px-2 py-1 text-xs bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300 rounded">
+                  No questions yet
+                </span>
+              )}
               {!assignment.isPublished && (
                 <span className="px-2 py-1 text-xs bg-yellow-100 dark:bg-yellow-900/50 text-yellow-700 dark:text-yellow-300 rounded">
                   Draft
                 </span>
               )}
             </div>
-            <div className="mt-2 flex items-center gap-4 text-sm text-zinc-500 dark:text-zinc-400">
+            <div className="mt-2 flex flex-wrap items-center gap-4 text-sm text-zinc-500 dark:text-zinc-400">
               <span>{assignment.points} points</span>
               <span>
                 Due {new Date(assignment.dueDate).toLocaleString()}
@@ -271,19 +305,33 @@ export default function AssignmentDetailPage({
           </div>
 
           {permissions?.canEdit && (
-            <div className="flex gap-2">
-              <Button variant="secondary" size="sm" onClick={handlePublish}>
-                {assignment.isPublished ? "Unpublish" : "Publish"}
-              </Button>
+            <div className="flex flex-wrap gap-2 shrink-0">
+              {canTogglePublish && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={publishing}
+                  onClick={handlePublish}
+                  className="min-h-[44px] sm:min-h-[36px]"
+                >
+                  {assignment.isPublished ? "Unpublish" : "Publish"}
+                </Button>
+              )}
               <Link
                 href={`/courses/${id}/assignments/${assignmentId}/submissions`}
-                className="px-3 py-1.5 text-sm rounded-lg font-medium text-indigo-600 bg-indigo-50 dark:bg-indigo-900/20 hover:bg-indigo-100 dark:hover:bg-indigo-900/40"
+                className="inline-flex items-center justify-center min-h-[44px] sm:min-h-[36px] px-3 py-1.5 text-sm rounded-lg font-medium text-indigo-600 bg-indigo-50 dark:bg-indigo-900/20 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
               >
                 View Submissions
               </Link>
             </div>
           )}
         </div>
+
+        {permissions?.canEdit && emptyQuiz && (
+          <p className="mt-4 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 px-4 py-3 text-sm text-amber-800 dark:text-amber-200">
+            This quiz has no questions yet and stays hidden from learners.
+          </p>
+        )}
 
         <div className="mt-4 prose dark:prose-invert max-w-none">
           <p className="whitespace-pre-wrap">{assignment.description}</p>

@@ -12,6 +12,7 @@ import {
   savedAnswers,
 } from "@/lib/utils/quizGrader";
 import { captureException } from "@/lib/logger";
+import { isPublishedForLearners } from "@/lib/utils/quizAvailability";
 
 const saveQuizSchema = z.object({
   draftRevision: z.number().int().positive().max(2147483647),
@@ -77,11 +78,11 @@ export async function POST(
       assignmentType: "quiz",
     });
 
-    if (!assignment || (!assignment.isPublished && !perms.canEdit)) {
+    if (!assignment || (!isPublishedForLearners(assignment) && !perms.canEdit)) {
       return NextResponse.json({ error: "Quiz not found" }, { status: 404 });
     }
 
-    if (!assignment.isPublished) {
+    if (!isPublishedForLearners(assignment)) {
       return NextResponse.json(
         { error: "Quiz not available" },
         { status: 400 }

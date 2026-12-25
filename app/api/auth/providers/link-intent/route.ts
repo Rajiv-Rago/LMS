@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { authenticate, requireCsrf } from "@/lib/auth";
 import { dbConnect } from "@/lib/db";
 import OAuthAccount, { OAuthProvider } from "@/lib/models/OAuthAccount";
+import AuthSession from "@/lib/models/AuthSession";
 import { captureException } from "@/lib/logger";
 import {
   createOAuthLinkIntent,
@@ -39,13 +40,22 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // The version this sign-in was created under, not the account's latest
+    const session = await AuthSession.findOne({
+      sessionId: user.sessionId,
+      userId: user.userId,
+    });
+    if (!session) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     const response = NextResponse.json({
       provider: body.provider,
       redirectTo: "/settings",
     });
     response.cookies.set(
       OAUTH_LINK_INTENT_COOKIE,
-      createOAuthLinkIntent(user.userId, body.provider),
+      createOAuthLinkIntent(user.userId, body.provider, session.sessionVersion),
       oauthLinkIntentCookieOptions()
     );
 

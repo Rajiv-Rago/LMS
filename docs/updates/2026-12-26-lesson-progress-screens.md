@@ -1,0 +1,7 @@
+# Lesson progress screens
+
+- Lesson pages report a visit once when a published lesson loads and offer a "Mark as done" button (with "Undo", next-lesson guidance, and a calm course completion message) for learners and course creators alike. Drafts and lessons without content hide the button, and sidebar lesson lists show done marks with screen-reader text.
+- The course overview shows a progress bar ("X of Y lessons done"), done marks in the syllabus, and a single primary action ("Start learning", "Continue", or a "Course complete" state) with nothing misleading when a course has zero published lessons. The self-linking "Edit Course" button was removed from the overview.
+- The public course preview links enrolled learners' "Continue Learning" directly to their next lesson (falling back to the overview if none exists or progress fails to load) and labels the editor action "Open course".
+- The dashboard loads `/api/courses/learning` to show created and joined courses in one list with relation badges, progress bars, and "Continue" links. Deleting and the free course limit apply only to created courses, and the accessible course card is shared with the courses page without nested interactive elements.
+- Assignment list and detail pages label quizzes without questions as "No questions yet" for editors, omit the Publish button for them, avoid promising a question editor, and surface publish/unpublish errors in a toast.

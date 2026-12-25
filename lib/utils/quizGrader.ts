@@ -295,8 +295,11 @@ export function finishQuiz(
 
 export function expiredAttempt(
   submission: Pick<ISubmission, "quizAttempts">,
-  assignment: Pick<IAssignment, "quizSettings">
+  assignment: Pick<IAssignment, "quizSettings" | "questions">
 ): IQuizAttempt | undefined {
+  // With no questions left there is nothing to grade against, and grading
+  // would overwrite what is stored
+  if (!assignment.questions?.length) return undefined;
   const attempt = submission.quizAttempts?.at(-1);
   if (
     !attempt ||

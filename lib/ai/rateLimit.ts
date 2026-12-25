@@ -9,8 +9,9 @@ import type { SubscriptionTier } from "@/lib/auth/types";
  * Infinity means unlimited (skip DB entirely).
  */
 const DAILY_LIMITS: Record<AIUsageCategory, Record<SubscriptionTier, number>> = {
-  questions: { free: 50,  plus: Infinity, admin: Infinity },
-  credits:   { free: 10,  plus: 100,      admin: Infinity },
+  questions: { free: 50,  plus: 200, admin: Infinity },
+  credits:   { free: 10,  plus: 100, admin: Infinity },
+  intake:    { free: 60,  plus: 300, admin: Infinity },
 };
 
 /**

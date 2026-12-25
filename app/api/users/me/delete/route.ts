@@ -9,6 +9,7 @@ import {
   Notification,
   Session,
   AuthSession,
+  LessonProgress,
 } from "@/lib/models";
 import Enrollment from "@/lib/models/Enrollment";
 import { deleteSubmissionFiles } from "@/lib/submissionFiles";
@@ -76,6 +77,8 @@ export async function DELETE(request: NextRequest) {
 
       // Remove enrollment records
       await Enrollment.deleteMany({ student: user.userId }, { session });
+
+      await LessonProgress.deleteMany({ user: user.userId }, { session });
 
       // Delete chat sessions
       await AIChatSession.deleteMany({ user: user.userId }, { session });

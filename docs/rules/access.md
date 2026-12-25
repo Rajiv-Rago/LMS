@@ -9,17 +9,17 @@ Accounts are `user` or `admin`. Teaching and learning are decided per course, no
 
 ## Sessions
 
-Sign-in uses Auth.js (email and password, Google, GitHub). API routes accept a session only while its row in the session registry is valid and the account still exists. Five failed passwords lock an account for 15 minutes. Changing requests need the `X-Requested-With: XMLHttpRequest` header. The app refuses to start when `AUTH_SECRET` is missing, shorter than 32 characters or a known placeholder.
+Sign-in uses Auth.js (email and password, Google, GitHub). API routes accept a session only while its row in the session registry is valid and the account still exists. Five failed passwords lock an account for 15 minutes. Resetting a password signs the account out everywhere: every session created before it is refused, including one from a sign-in that overlapped the reset. A reset link works once. A provider link can be completed only if no password reset has happened since it was started. Changing requests need the `X-Requested-With: XMLHttpRequest` header. The app refuses to start when `AUTH_SECRET` is missing, shorter than 32 characters or a known placeholder.
 
-- Enforced in: `auth.ts`, `lib/auth/middleware.ts`, `lib/auth/credentials.ts`, `lib/env.ts`, `instrumentation.ts`.
-- Tested in: `lib/auth/middleware.test.ts` ("returns null when the Auth.js session registry row was revoked"), `lib/auth/credentials.test.ts` ("locks the account and logs account.locked on the fifth bad password"), `lib/env.test.ts` ("rejects missing, blank, whitespace-only, and short AUTH_SECRET values"), `__tests__/integration/files/assignmentFiles.test.ts` ("rejects POST uploads missing the X-Requested-With CSRF header with 403").
+- Enforced in: `auth.ts`, `lib/auth/middleware.ts`, `lib/auth/credentials.ts`, `lib/auth/sessionRegistry.ts`, `app/api/auth/reset-password/route.ts`, `app/api/auth/providers/link-intent/route.ts`, `lib/auth/oauth.ts`, `lib/env.ts`, `instrumentation.ts`.
+- Tested in: `lib/auth/middleware.test.ts` ("returns null when the Auth.js session registry row was revoked"), `__tests__/integration/auth/resetPassword.test.ts` ("signs the account out everywhere and leaves other accounts signed in", "refuses a sign-in that was checking the old password while the reset ran", "accepts a reset link once when it is used twice at the same moment", "refuses a provider link started before the reset"), `lib/auth/credentials.test.ts` ("locks the account and logs account.locked on the fifth bad password"), `lib/env.test.ts` ("rejects missing, blank, whitespace-only, and short AUTH_SECRET values"), `__tests__/integration/files/assignmentFiles.test.ts` ("rejects POST uploads missing the X-Requested-With CSRF header with 403").
 
 ## Verified email
 
-Publishing a course, the tutor, dashboard and YouTube generation, module and lesson generation, and resource refresh require a verified email. Signing in does not.
+Publishing a course, the tutor, the course intake, dashboard and YouTube generation, module and lesson generation, and resource refresh require a verified email. Signing in does not.
 
-- Enforced in: `requireVerifiedEmail` in `lib/auth/middleware.ts`, called by the course update route and AI routes.
-- Tested in: no dedicated test found.
+- Enforced in: `requireVerifiedEmail` in `lib/auth/middleware.ts`, called by the course update route, the course intake and AI routes.
+- Tested in: `app/api/courses/diagnostic/route.test.ts` ("requires a verified email"). No dedicated test found for the other routes.
 
 ## Editors
 
@@ -34,6 +34,13 @@ Instructors, owners and admins can change a course. Whoever creates a course is 
 
 - Enforced in: `getCoursePermissions`, `app/api/courses/route.ts`.
 - Tested in: `__tests__/integration/courses/accessLevel.test.ts` ("returns 404 for restricted course to unauthenticated user"), `__tests__/integration/courses/catalog.test.ts` ("excludes restricted and unlisted courses from catalog").
+
+## Public course preview
+
+The preview page `/courses/<id>` and its share image open without signing in; every other page under `/courses` sends signed-out visitors to sign-in. A course the visitor can't view (restricted, moderation-removed, trashed or missing) shows as not found, and its title and description stay out of the page metadata and preview image.
+
+- Enforced in: `proxy.ts`, `app/(public)/courses/[id]/page.tsx` and `opengraph-image.tsx`, `getCoursePermissions`.
+- Tested in: `proxy.test.ts` ("opens the course preview %s without a session", "still redirects %s to login"), `__tests__/integration/courses/publicPreview.test.ts` ("reveals nothing about a %s course", "names a %s course").
 
 ## Enrolment
 

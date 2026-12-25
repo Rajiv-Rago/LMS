@@ -1,13 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { dbConnect } from "@/lib/db";
-import { Course, Module, Lesson } from "@/lib/models";
+import { Course, Module, Lesson, LessonProgress } from "@/lib/models";
 import { authenticate, requireCsrf } from "@/lib/auth";
 import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import { captureException } from "@/lib/logger";
 import * as cache from "@/lib/cache";
-import { httpUrl } from "@/lib/validation/commonSchemas";
+import { optionalLinkUrl } from "@/lib/validation/commonSchemas";
 import {
   hasSavedLessonContent,
   isLessonGenerationActive,
@@ -32,8 +32,8 @@ const updateLessonSchema = z.object({
   title: z.string().min(1).max(200).optional(),
   contentType: z.enum(["text", "video", "file"]).optional(),
   content: z.string().optional(),
-  videoUrl: httpUrl.optional().nullable(),
-  fileUrl: httpUrl.optional().nullable(),
+  videoUrl: optionalLinkUrl,
+  fileUrl: optionalLinkUrl,
   duration: z.number().min(0).optional().nullable(),
   order: z.number().min(0).optional(),
   isPublished: z.boolean().optional(),
@@ -196,6 +196,10 @@ export async function PATCH(
     }
     if (contentType !== undefined) lesson.contentType = contentType;
     if (content !== undefined) lesson.content = content;
+    // Video details describe the link, so they go when it is removed
+    if (videoUrl === null && lesson.videoUrl && youtubeMetadata === undefined) {
+      lesson.youtubeMetadata = undefined;
+    }
     if (videoUrl !== undefined) lesson.videoUrl = videoUrl ?? undefined;
     if (fileUrl !== undefined) lesson.fileUrl = fileUrl ?? undefined;
     if (duration !== undefined) lesson.duration = duration ?? undefined;
@@ -301,6 +305,7 @@ export async function DELETE(
     await moduleDoc.save();
 
     await lesson.deleteOne();
+    await LessonProgress.deleteMany({ course: id, lesson: lessonId });
 
     cache.invalidatePrefix("courses:published");
     cache.invalidatePrefix("catalog:published");

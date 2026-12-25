@@ -2,6 +2,7 @@
 import { Suspense } from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import QuizPage from "./page";
+import { useQuizTutorVisibility } from "@/components/tutor/FloatingTutor";
 
 // Next's router is stable across renders; a new object each time would refetch
 jest.mock("next/navigation", () => {
@@ -277,5 +278,22 @@ describe("QuizPage save, resume, conflict resync, and expiry", () => {
     });
 
     expect(screen.getByText("0:42")).toBeInTheDocument();
+  });
+
+  it("positions the Submit Quiz bar above mobile nav with safe area, at bottom on desktop, pads the quiz list, and keeps the tutor hidden", async () => {
+    await openAttempt(() => jsonResponse(info));
+
+    const submitButton = await screen.findByRole("button", { name: "Submit Quiz" });
+    const submitBar = submitButton.closest("div.fixed");
+    expect(submitBar).not.toBeNull();
+    expect(submitBar?.className).toContain("bottom-[calc(4rem+env(safe-area-inset-bottom))]");
+    expect(submitBar?.className).toContain("lg:bottom-0");
+    expect(submitBar?.className).toContain("z-40");
+
+    const quizContainer = submitBar?.parentElement;
+    expect(quizContainer?.className).toContain("pb-[calc(7rem+env(safe-area-inset-bottom))]");
+    expect(quizContainer?.className).toContain("lg:pb-24");
+
+    expect(jest.mocked(useQuizTutorVisibility)).toHaveBeenLastCalledWith(true);
   });
 });

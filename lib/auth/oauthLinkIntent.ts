@@ -10,17 +10,21 @@ const LINK_INTENT_MAX_AGE_SECONDS = 5 * 60;
 interface OAuthLinkIntent {
   userId: string;
   provider: OAuthProvider;
+  /** The account's sessionVersion when the intent was created; absent means 0. */
+  sessionVersion?: number;
   exp: number;
 }
 
 export function createOAuthLinkIntent(
   userId: string,
-  provider: OAuthProvider
+  provider: OAuthProvider,
+  sessionVersion = 0
 ): string {
   const payload = Buffer.from(
     JSON.stringify({
       userId,
       provider,
+      sessionVersion,
       exp: Math.floor(Date.now() / 1000) + LINK_INTENT_MAX_AGE_SECONDS,
     })
   ).toString("base64url");

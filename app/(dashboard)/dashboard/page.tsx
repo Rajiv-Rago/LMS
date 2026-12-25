@@ -9,7 +9,7 @@ import { ASSESSMENT_DRAFT_KEY, assessmentDraftSchema } from "@/lib/ai/intake/bro
 import type { LearnerProfile } from "@/lib/ai/intake/profile";
 import DiagnosticRunner from "@/components/dashboard/DiagnosticRunner";
 import GeneratingCard from "@/components/dashboard/GeneratingCard";
-import CourseSection from "@/components/dashboard/CourseSection";
+import CourseSection, { type LearningCourse } from "@/components/dashboard/CourseSection";
 import EmptyState from "@/components/ui/EmptyState";
 import { useJobEvents } from "@/lib/hooks/useJobEvents";
 import type { JobResult } from "@/lib/hooks/useJobPoller";
@@ -18,18 +18,6 @@ import IncompleteListNotice from "@/components/ui/IncompleteListNotice";
 import { Skeleton, SkeletonCard } from "@/components/ui/Skeleton";
 import { useConfirm } from "@/lib/hooks/useConfirm";
 import { useToast } from "@/lib/hooks/useToast";
-
-interface CourseModule {
-  lessons: unknown[];
-}
-
-interface Course {
-  _id: string;
-  title: string;
-  description?: string;
-  modules?: CourseModule[];
-  instructor?: { name: string };
-}
 
 type GenerationPhase = "idle" | "submitting" | "generating" | "complete";
 
@@ -48,7 +36,7 @@ function DashboardContent() {
   const confirm = useConfirm();
   const toast = useToast();
   const [incomplete, setIncomplete] = useState(false);
-  const [myCourses, setMyCourses] = useState<Course[]>([]);
+  const [courses, setCourses] = useState<LearningCourse[]>([]);
   const [loading, setLoading] = useState(true);
   const [generationPhase, setGenerationPhase] = useState<GenerationPhase>("idle");
   const [generatingTopic, setGeneratingTopic] = useState("");
@@ -99,17 +87,17 @@ function DashboardContent() {
   useEffect(() => {
     async function fetchData() {
       try {
-        const [mine, meRes] = await Promise.all([
-          fetchAllPages<Course>(
-            "/api/courses/ai/my-courses",
+        const [learning, meRes] = await Promise.all([
+          fetchAllPages<LearningCourse>(
+            "/api/courses/learning",
             "courses",
             (course) => course._id
           ),
           fetch("/api/auth/me"),
         ]);
 
-        setMyCourses(mine.items);
-        setIncomplete(!mine.complete);
+        setCourses(learning.items);
+        setIncomplete(!learning.complete);
 
         if (meRes.ok) {
           const data = await meRes.json();
@@ -140,7 +128,7 @@ function DashboardContent() {
         headers: { "X-Requested-With": "XMLHttpRequest" },
       });
       if (res.ok) {
-        setMyCourses((prev) => prev.filter((c) => c._id !== courseId));
+        setCourses((prev) => prev.filter((c) => c._id !== courseId));
         toast.success("Course deleted");
       } else {
         const data = await res.json();
@@ -229,8 +217,9 @@ function DashboardContent() {
     }
   }
 
-  const limitReached = isFinite(courseLimit) && myCourses.length >= courseLimit;
-  const isEmpty = myCourses.length === 0;
+  const createdCount = courses.filter((c) => c.relation === "created").length;
+  const limitReached = isFinite(courseLimit) && createdCount >= courseLimit;
+  const isEmpty = courses.length === 0;
 
   if (loading) {
     return (
@@ -321,7 +310,7 @@ function DashboardContent() {
 
       <CourseSection
         title="My Courses"
-        courses={myCourses}
+        courses={courses}
         onDelete={handleDelete}
         emptyState={
           <EmptyState

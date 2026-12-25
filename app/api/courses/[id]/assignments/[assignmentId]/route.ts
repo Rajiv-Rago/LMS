@@ -12,6 +12,7 @@ import {
 } from "@/lib/utils/quizGrader";
 import { maxUploadBytes } from "@/lib/uploadLimits";
 import { captureException } from "@/lib/logger";
+import { EMPTY_QUIZ_PUBLISH_ERROR, isEmptyQuiz, isPublishedForLearners } from "@/lib/utils/quizAvailability";
 import { deleteSubmissionFiles } from "@/lib/submissionFiles";
 
 const quizQuestionSchema = z.object({
@@ -92,7 +93,7 @@ export async function GET(
       match: perms.canEdit ? { course: id } : { course: id, isPublished: true },
     });
 
-    if (!assignment || (!assignment.isPublished && !perms.canEdit)) {
+    if (!assignment || (!isPublishedForLearners(assignment) && !perms.canEdit)) {
       return NextResponse.json(
         { error: "Assignment not found" },
         { status: 404 }
@@ -232,6 +233,16 @@ export async function PATCH(
     if (instructions !== undefined) assignment.instructions = instructions;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     if (projectSettings !== undefined) assignment.projectSettings = projectSettings as any;
+
+    if (assignment.isPublished && isEmptyQuiz(assignment)) {
+      if (isPublished) {
+        return NextResponse.json({ error: EMPTY_QUIZ_PUBLISH_ERROR }, { status: 400 });
+      }
+      // Removing the last question takes the quiz back to draft
+      if (questions !== undefined || assignmentType !== undefined) {
+        assignment.isPublished = false;
+      }
+    }
 
     await assignment.save();
 

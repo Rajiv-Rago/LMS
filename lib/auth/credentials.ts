@@ -86,7 +86,11 @@ export async function authorizeCredentials(
     resourceId: user._id.toString(),
   });
 
-  const sessionId = await createAuthSession(user._id.toString(), request);
+  const sessionId = await createAuthSession(
+    user._id.toString(),
+    request,
+    user.sessionVersion
+  );
 
   return {
     id: user._id.toString(),

@@ -354,7 +354,7 @@ export default function QuizPage({
     const answeredCount = Object.keys(answers).length;
 
     return (
-      <div className="max-w-3xl mx-auto pb-24">
+      <div className="max-w-3xl mx-auto pb-[calc(7rem+env(safe-area-inset-bottom))] lg:pb-24">
         {/* Timer */}
         {currentAttempt.remainingTime !== null && (
           <QuizTimer
@@ -427,7 +427,7 @@ export default function QuizPage({
         </div>
 
         {/* Submit button */}
-        <div className="fixed bottom-0 left-0 right-0 bg-white dark:bg-zinc-900 border-t border-zinc-200 dark:border-zinc-800 p-4">
+        <div className="fixed bottom-[calc(4rem+env(safe-area-inset-bottom))] lg:bottom-0 left-0 right-0 z-40 bg-white dark:bg-zinc-900 border-t border-zinc-200 dark:border-zinc-800 p-4">
           <div className="max-w-3xl mx-auto flex items-center justify-between">
             <span className="text-sm text-zinc-500 dark:text-zinc-400">
               {answeredCount === questions.length

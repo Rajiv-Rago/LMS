@@ -12,6 +12,7 @@ import {
   isAttemptValid,
 } from "@/lib/utils/quizGrader";
 import { captureException } from "@/lib/logger";
+import { isPublishedForLearners } from "@/lib/utils/quizAvailability";
 
 // POST /api/courses/[id]/assignments/[assignmentId]/quiz
 // DEPRECATED: Use /quiz/start or /quiz/submit instead
@@ -62,7 +63,7 @@ export async function GET(
       assignmentType: "quiz",
     });
 
-    if (!assignment || (!assignment.isPublished && !perms.canEdit)) {
+    if (!assignment || (!isPublishedForLearners(assignment) && !perms.canEdit)) {
       return NextResponse.json({ error: "Quiz not found" }, { status: 404 });
     }
 

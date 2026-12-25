@@ -5,7 +5,7 @@
 A signed-in user marks a lesson done, and can undo it. Nothing is marked by scrolling or time spent. It works for any published lesson in a published module of a course they can view, including their own courses without enrolling. Drafts can't be marked, by editors either. Marking a done lesson again keeps the first time. Opening a lesson is recorded only when the page reports a visit.
 
 - Enforced in: `app/api/courses/[id]/modules/[moduleId]/lessons/[lessonId]/progress/route.ts`, `lib/models/LessonProgress.ts`.
-- Tested in: `__tests__/integration/progress/progress.test.ts` ("lets the owner mark and undo in their own course without enrolling", "keeps the first time a lesson was marked done", "works for enrolled and shared users and for any reader of a published course", "refuses drafts and lessons or modules from another course", "survives concurrent marks with a single record").
+- Tested in: `__tests__/integration/progress/progress.test.ts` ("lets the owner mark and undo in their own course without enrolling", "keeps the first time a lesson was marked done", "works for enrolled and shared users and for any reader of a published course", "refuses drafts and lessons or modules from another course", "allows only one record per user and lesson", "survives concurrent marks with a single record").
 
 ## Privacy
 
@@ -26,7 +26,14 @@ Only published lessons in published modules count. A course is complete when all
 "Continue" is the first lesson not done, in module and lesson order, starting from the last visited lesson that still counts (that lesson itself if it isn't done). If there is none after it, the search starts again from the beginning. With no visit it starts at the first lesson. A complete course has none.
 
 - Enforced in: `lib/courseProgress.ts`.
-- Tested in: `lib/courseProgress.test.ts` ("starts at the first lesson not done when nothing was visited", "continues from the last visited lesson, including that lesson if not done", "looks again from the beginning when nothing is left after the last visit").
+- Tested in: `lib/courseProgress.test.ts` ("starts at the first lesson not done when nothing was visited", "continues from the last visited lesson, including that lesson if not done", "looks again from the beginning when nothing is left after the last visit"), `__tests__/integration/progress/progress.test.ts` ("continues from an earlier visit when the last visited lesson was since %s").
+
+## Trashed and removed courses
+
+A trashed course has no progress routes and leaves the course list; restoring it brings the progress back. A course removed by moderation keeps progress for its editors and for enrolled and shared users only, as for viewing.
+
+- Enforced in: the progress routes through `getCoursePermissions`, `app/api/courses/learning/route.ts`, the soft-delete hook in `lib/models/Course.ts`.
+- Tested in: `__tests__/integration/progress/progress.test.ts` ("hides a trashed course from all three progress routes until it is restored", "keeps a moderation-removed course for members only").
 
 ## Changes, export and deletion
 

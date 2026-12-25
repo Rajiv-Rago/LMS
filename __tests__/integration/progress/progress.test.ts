@@ -18,7 +18,8 @@ import {
 import { DELETE as DELETE_MODULE } from "@/app/api/courses/[id]/modules/[moduleId]/route";
 import { PATCH as EDIT_SYLLABUS } from "@/app/api/courses/ai/[courseId]/syllabus/route";
 import { DELETE as LEAVE } from "@/app/api/courses/[id]/enroll/route";
-import { GET as GET_COURSE } from "@/app/api/courses/[id]/route";
+import { GET as GET_COURSE, DELETE as TRASH_COURSE } from "@/app/api/courses/[id]/route";
+import { PATCH as RESTORE_COURSE } from "@/app/api/courses/trash/route";
 import { GET as EXPORT } from "@/app/api/users/me/export/route";
 import { DELETE as DELETE_ACCOUNT } from "@/app/api/users/me/delete/route";
 import { Course, Lesson, LessonProgress } from "@/lib/models";
@@ -189,6 +190,16 @@ describe("marking lessons", () => {
     expect(await LessonProgress.countDocuments()).toBe(0);
   });
 
+  it("allows only one record per user and lesson", async () => {
+    const record = {
+      user: new mongoose.Types.ObjectId(),
+      course: new mongoose.Types.ObjectId(),
+      lesson: new mongoose.Types.ObjectId(),
+    };
+    await LessonProgress.create(record);
+    await expect(LessonProgress.create(record)).rejects.toMatchObject({ code: 11000 });
+  });
+
   it("survives concurrent marks with a single record", async () => {
     const s = await setup();
     const results = await Promise.all(
@@ -233,8 +244,15 @@ describe("continue and course changes", () => {
     "removes progress when deleting a %s",
     async (kind) => {
       const s = await setup();
-      await mark(s, s.owner.token, s.first._id);
+      const { module: otherModule } = await createTestModule(s.course._id, {
+        order: 2,
+        isPublished: true,
+      });
+      const survivor = await addLesson(otherModule._id, 0);
+      const learner = await createTestUser();
       const token = s.owner.token;
+      await mark(s, token, s.first._id);
+      expect((await mark(s, learner.token, survivor._id, { done: true }, otherModule._id)).status).toBe(200);
 
       if (kind === "lesson") {
         await DELETE_LESSON(buildRequest("DELETE", "/lesson", { token }), lessonParams(s, s.first._id));
@@ -243,10 +261,21 @@ describe("continue and course changes", () => {
           params: Promise.resolve({ id: s.course._id.toString(), moduleId: s.module._id.toString() }),
         });
       } else {
+        const keep = (mod: { _id: Id }, order: number, lessons: Array<{ _id: Id; order: number }>) => ({
+          _id: mod._id.toString(),
+          title: "Kept",
+          order,
+          lessons: lessons.map((l) => ({ _id: l._id.toString(), title: "Kept", lessonOutline: "Outline", order: l.order })),
+        });
+        // Each case deletes through one path only: a lesson, or a whole module
         const modules =
           kind === "syllabus module"
-            ? []
-            : [{ _id: s.module._id.toString(), title: "Kept", order: 0, lessons: [] }];
+            ? [keep(s.draftModule, 1, [s.hidden]), keep(otherModule, 2, [survivor])]
+            : [
+                keep(s.module, 0, [s.second, s.draft]),
+                keep(s.draftModule, 1, [s.hidden]),
+                keep(otherModule, 2, [survivor]),
+              ];
         const response = await EDIT_SYLLABUS(
           buildRequest("PATCH", "/syllabus", { token, body: { modules } }),
           { params: Promise.resolve({ courseId: s.course._id.toString() }) }
@@ -254,8 +283,37 @@ describe("continue and course changes", () => {
         expect(response.status).toBe(200);
       }
 
-      expect(await LessonProgress.countDocuments()).toBe(0);
+      expect(await Lesson.exists({ _id: s.first._id })).toBeNull();
+      const left = await LessonProgress.find().lean();
+      expect(left.map((r) => [String(r.user), String(r.lesson)])).toEqual([
+        [learner.user._id.toString(), survivor._id.toString()],
+      ]);
       expect((await progressOf(s, token)).data.completedCount).toBe(0);
+    }
+  );
+
+  it.each(["unpublished", "deleted"])(
+    "continues from an earlier visit when the last visited lesson was since %s",
+    async (change) => {
+      const s = await setup();
+      const third = await addLesson(s.module._id, 3);
+      const token = s.owner.token;
+      await mark(s, token, s.second._id, { visited: true });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await mark(s, token, third._id, { visited: true });
+      expect((await progressOf(s, token)).data.continueLesson?.lessonId).toBe(third._id.toString());
+
+      const response =
+        change === "deleted"
+          ? await DELETE_LESSON(buildRequest("DELETE", "/lesson", { token }), lessonParams(s, third._id))
+          : await EDIT_LESSON(
+              buildRequest("PATCH", "/lesson", { token, body: { isPublished: false } }),
+              lessonParams(s, third._id)
+            );
+      expect(response.status).toBe(200);
+
+      // The second lesson, not the first one, which was never visited
+      expect((await progressOf(s, token)).data.continueLesson?.lessonId).toBe(s.second._id.toString());
     }
   );
 
@@ -333,6 +391,56 @@ describe("privacy, export, deletion and purge", () => {
 
     expect((await purgeCourse(s.course._id)).purged).toBe(true);
     expect(await LessonProgress.countDocuments()).toBe(1);
+  });
+});
+
+describe("trashed and moderation-removed courses", () => {
+  const listed = async (token: string) => (await learning(token)).data.courses.map((c) => c._id);
+
+  it("hides a trashed course from all three progress routes until it is restored", async () => {
+    const s = await setup();
+    const learner = await createTestUser();
+    const stranger = await createTestUser();
+    await createTestEnrollment(s.course._id, learner.user._id);
+    await mark(s, learner.token, s.first._id);
+    const courseId = s.course._id.toString();
+
+    const trashed = await TRASH_COURSE(buildRequest("DELETE", "/course", { token: s.owner.token }), {
+      params: Promise.resolve({ id: courseId }),
+    });
+    expect(trashed.status).toBe(200);
+    for (const token of [s.owner.token, learner.token, stranger.token]) {
+      expect((await progressOf(s, token)).status).toBe(404);
+      expect((await mark(s, token, s.second._id)).status).toBe(404);
+      expect(await listed(token)).toEqual([]);
+    }
+    expect(await LessonProgress.countDocuments()).toBe(1);
+
+    const restored = await RESTORE_COURSE(
+      buildRequest("PATCH", "/api/courses/trash", { token: s.owner.token, body: { courseId } })
+    );
+    expect(restored.status).toBe(200);
+    expect((await progressOf(s, learner.token)).data.completedCount).toBe(1);
+    expect(await listed(learner.token)).toEqual([courseId]);
+    expect((await progressOf(s, stranger.token)).data.completedCount).toBe(0);
+  });
+
+  it("keeps a moderation-removed course for members only", async () => {
+    const s = await setup();
+    const learner = await createTestUser();
+    const stranger = await createTestUser();
+    await createTestEnrollment(s.course._id, learner.user._id);
+    await mark(s, stranger.token, s.first._id);
+    await Course.updateOne({ _id: s.course._id }, { moderationRemovedAt: new Date() });
+
+    expect((await progressOf(s, stranger.token)).status).toBe(404);
+    expect((await mark(s, stranger.token, s.second._id)).status).toBe(404);
+    expect(await listed(stranger.token)).toEqual([]);
+    for (const token of [s.owner.token, learner.token]) {
+      expect((await mark(s, token, s.first._id)).status).toBe(200);
+      expect((await progressOf(s, token)).data.completedCount).toBe(1);
+      expect(await listed(token)).toEqual([s.course._id.toString()]);
+    }
   });
 });
 

@@ -5,9 +5,19 @@ import AssignmentDetailPage from "./page";
 
 // Stable like the real router, which the page lists as an effect dependency
 const mockRouter = { push: jest.fn() };
+const mockToastSuccess = jest.fn();
+const mockToastError = jest.fn();
 
 jest.mock("next/navigation", () => ({
   useRouter: () => mockRouter,
+}));
+
+jest.mock("@/lib/hooks/useToast", () => ({
+  useToast: () => ({
+    success: mockToastSuccess,
+    error: mockToastError,
+    info: jest.fn(),
+  }),
 }));
 
 jest.mock("@/components/project", () => ({
@@ -30,6 +40,7 @@ describe("Assignment page submit payload", () => {
 
   afterEach(() => {
     global.fetch = originalFetch;
+    jest.clearAllMocks();
   });
 
   async function submit(
@@ -149,5 +160,110 @@ describe("Assignment page submit payload", () => {
       content: "",
       url: "https://example.com/work.zip",
     });
+  });
+
+  it("labels an empty quiz 'No questions yet' and does not offer Publish for editors", async () => {
+    global.fetch = jest.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        assignment: {
+          _id: "a-empty-quiz",
+          title: "Module 1 Quiz",
+          description: "Check understanding",
+          dueDate: "2030-01-01",
+          points: 100,
+          isPublished: false,
+          assignmentType: "quiz",
+          questions: [],
+        },
+        submission: null,
+        permissions: { canEdit: true, canSubmit: false, canGrade: true },
+      }),
+    })) as unknown as typeof fetch;
+
+    await act(async () => {
+      render(
+        <Suspense fallback={null}>
+          <AssignmentDetailPage
+            params={Promise.resolve({ id: "c1", assignmentId: "a-empty-quiz" })}
+          />
+        </Suspense>
+      );
+    });
+
+    expect(screen.getByText("No questions yet")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Publish" })).not.toBeInTheDocument();
+  });
+
+  it("shows the server error in a toast when publishing or unpublishing fails", async () => {
+    let isPublished = false;
+    global.fetch = jest.fn(async (_url: unknown, init?: RequestInit) => {
+      if (init?.method === "PATCH") {
+        return {
+          ok: false,
+          status: 400,
+          json: async () => ({
+            error: isPublished
+              ? "Cannot unpublish right now"
+              : "Add at least one question before publishing this quiz",
+          }),
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          assignment: {
+            _id: "a-pub",
+            title: "Essay",
+            description: "Write an essay",
+            dueDate: "2030-01-01",
+            points: 50,
+            isPublished,
+            assignmentType: "standard",
+          },
+          submission: null,
+          permissions: { canEdit: true, canSubmit: false, canGrade: true },
+        }),
+      };
+    }) as unknown as typeof fetch;
+
+    let unmount!: () => void;
+    await act(async () => {
+      ({ unmount } = render(
+        <Suspense fallback={null}>
+          <AssignmentDetailPage
+            params={Promise.resolve({ id: "c1", assignmentId: "a-pub" })}
+          />
+        </Suspense>
+      ));
+    });
+
+    const publishButton = screen.getByRole("button", { name: "Publish" });
+    await act(async () => {
+      fireEvent.click(publishButton);
+    });
+    expect(mockToastError).toHaveBeenCalledWith(
+      "Add at least one question before publishing this quiz"
+    );
+
+    unmount();
+    isPublished = true;
+    mockToastError.mockClear();
+
+    await act(async () => {
+      render(
+        <Suspense fallback={null}>
+          <AssignmentDetailPage
+            params={Promise.resolve({ id: "c1", assignmentId: "a-pub" })}
+          />
+        </Suspense>
+      );
+    });
+
+    const unpublishButton = screen.getByRole("button", { name: "Unpublish" });
+    await act(async () => {
+      fireEvent.click(unpublishButton);
+    });
+    expect(mockToastError).toHaveBeenCalledWith("Cannot unpublish right now");
   });
 });

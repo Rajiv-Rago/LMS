@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { dbConnect, withTransaction } from "@/lib/db";
-import { Course, Module, Lesson } from "@/lib/models";
+import { Course, Module, Lesson, LessonProgress } from "@/lib/models";
 import { authenticate, requireCsrf } from "@/lib/auth";
 import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
@@ -195,6 +195,13 @@ export async function DELETE(
     }
 
     await withTransaction(async (session) => {
+      const lessonIds = await Lesson.find({ module: moduleId })
+        .session(session ?? null)
+        .distinct("_id");
+      await LessonProgress.deleteMany(
+        { course: id, lesson: { $in: lessonIds } },
+        { session }
+      );
       await Lesson.deleteMany({ module: moduleId }, { session });
       course.modules = course.modules.filter(
         (m: { toString: () => string }) => m.toString() !== moduleId

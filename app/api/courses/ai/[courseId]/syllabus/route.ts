@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import mongoose from "mongoose";
 import { dbConnect } from "@/lib/db";
-import { Course, Module, Lesson } from "@/lib/models";
+import { Course, Module, Lesson, LessonProgress } from "@/lib/models";
 import { authenticate, requireCsrf } from "@/lib/auth";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import { recalculateModuleStatus } from "@/lib/utils/moduleStatusUpdater";
@@ -215,6 +215,14 @@ export async function PATCH(
       if (modulesToDelete.length > 0) {
         const moduleIdsToDelete = modulesToDelete.map((m) => m._id);
         await Lesson.deleteMany({ module: { $in: moduleIdsToDelete } });
+        await LessonProgress.deleteMany({
+          course: courseId,
+          lesson: {
+            $in: moduleIdsToDelete.flatMap((id) =>
+              (lessonsByModule.get(id.toString()) ?? []).map((l) => l._id)
+            ),
+          },
+        });
         await Module.deleteMany({ _id: { $in: moduleIdsToDelete } });
       }
 
@@ -262,6 +270,10 @@ export async function PATCH(
         if (lessonsToDelete.length > 0) {
           await Lesson.deleteMany({
             _id: { $in: lessonsToDelete.map((l) => l._id) },
+          });
+          await LessonProgress.deleteMany({
+            course: courseId,
+            lesson: { $in: lessonsToDelete.map((l) => l._id) },
           });
         }
 

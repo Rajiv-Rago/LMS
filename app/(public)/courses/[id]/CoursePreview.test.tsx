@@ -286,4 +286,44 @@ describe("CoursePreview", () => {
     const continueLink = await screen.findByRole("link", { name: "Continue Learning" });
     expect(continueLink).toHaveAttribute("href", "/courses/course-1/overview");
   });
+
+  it("offsets the mobile enroll bar above the bottom nav when rendered inside AppShell", async () => {
+    (global.fetch as jest.Mock).mockImplementation((url: string | URL | Request) => {
+      const urlString = typeof url === "string" ? url : url.toString();
+      if (urlString === "/api/courses/course-1") {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            course: {
+              _id: "course-1",
+              title: "Public Course",
+              description: "Open course",
+              instructor: { _id: "user-1", name: "Teacher" },
+              enrolledCount: 3,
+              accessLevel: "published",
+              modules: [],
+            },
+            permissions: {
+              canEdit: false,
+              canEnroll: true,
+              isEnrolled: false,
+              isInstructor: false,
+              isSharedWith: false,
+            },
+          }),
+        } as Response);
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ modules: [] }) } as Response);
+    });
+
+    render(<CoursePreview courseId="course-1" />);
+
+    const enrollButtons = await screen.findAllByRole("button", { name: /Enroll for Free/i });
+    const mobileBar = enrollButtons
+      .map((btn) => btn.closest("div.fixed"))
+      .find((el): el is HTMLDivElement => el !== null);
+    expect(mobileBar).toBeDefined();
+    expect(mobileBar?.className).toContain("bottom-[var(--bottom-nav-h,0px)]");
+    expect(mobileBar?.className).toContain("lg:hidden");
+  });
 });

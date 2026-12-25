@@ -12,6 +12,7 @@ import {
   stripQuizQuestionAnswers,
 } from "@/lib/utils/quizGrader";
 import { captureException } from "@/lib/logger";
+import { isPublishedForLearners } from "@/lib/utils/quizAvailability";
 
 export async function POST(
   request: NextRequest,
@@ -56,11 +57,11 @@ export async function POST(
       assignmentType: "quiz",
     });
 
-    if (!assignment || (!assignment.isPublished && !perms.canEdit)) {
+    if (!assignment || (!isPublishedForLearners(assignment) && !perms.canEdit)) {
       return NextResponse.json({ error: "Quiz not found" }, { status: 404 });
     }
 
-    if (!assignment.isPublished) {
+    if (!isPublishedForLearners(assignment)) {
       return NextResponse.json(
         { error: "Quiz not available" },
         { status: 400 }

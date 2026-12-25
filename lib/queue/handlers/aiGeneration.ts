@@ -289,7 +289,8 @@ registerHandler(
                 dueDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
                 points: 100,
                 submissionType: "text",
-                isPublished: true,
+                // A draft until it has questions
+                isPublished: false,
                 assignmentType: "quiz",
                 questions: [],
                 quizSettings: { shuffleQuestions: false, showCorrectAnswers: true },

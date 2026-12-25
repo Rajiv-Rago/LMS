@@ -12,6 +12,7 @@ import {
   finalizeExpiredQuiz,
 } from "@/lib/utils/quizGrader";
 import { captureException } from "@/lib/logger";
+import { publishedForLearnersFilter } from "@/lib/utils/quizAvailability";
 import { parsePagination, paginationMeta } from "@/lib/utils/pagination";
 
 interface GradebookEntry {
@@ -76,7 +77,7 @@ export async function GET(
     const assignments = await Assignment.find(
       {
         course: id,
-        isPublished: true,
+        ...publishedForLearnersFilter(),
       },
       "title points dueDate assignmentType quizSettings.timeLimit questions.id questions.correctAnswer questions.points"
     ).sort({ dueDate: 1 });

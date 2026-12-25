@@ -11,6 +11,7 @@ import { randomUUID } from "crypto";
 import { maxUploadBytes } from "@/lib/uploadLimits";
 import { formatSizeLimit } from "@/lib/utils/fileSize";
 import { captureException } from "@/lib/logger";
+import { isPublishedForLearners } from "@/lib/utils/quizAvailability";
 import { validateFileMagic } from "@/lib/utils/fileMagic";
 import {
   getStorage,
@@ -348,7 +349,7 @@ export async function POST(
       assignmentType: "project",
     });
 
-    if (!assignment || (!assignment.isPublished && !perms.canEdit)) {
+    if (!assignment || (!isPublishedForLearners(assignment) && !perms.canEdit)) {
       return NextResponse.json({ error: "Project not found" }, { status: 404 });
     }
 
@@ -533,7 +534,7 @@ export async function DELETE(
       course: id,
     });
 
-    if (!assignment || (!assignment.isPublished && !perms.canEdit)) {
+    if (!assignment || (!isPublishedForLearners(assignment) && !perms.canEdit)) {
       return NextResponse.json(
         { error: "Assignment not found" },
         { status: 404 }
@@ -671,7 +672,7 @@ export async function GET(
       course: id,
     });
 
-    if (!assignment || (!assignment.isPublished && !perms.canEdit)) {
+    if (!assignment || (!isPublishedForLearners(assignment) && !perms.canEdit)) {
       return NextResponse.json(
         { error: "Assignment not found" },
         { status: 404 }

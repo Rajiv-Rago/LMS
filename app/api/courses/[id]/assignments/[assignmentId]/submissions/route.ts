@@ -6,6 +6,7 @@ import { authenticate, requireCsrf } from "@/lib/auth";
 import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import { captureException } from "@/lib/logger";
+import { isPublishedForLearners } from "@/lib/utils/quizAvailability";
 import { sanitizeSubmissionForViewer } from "@/lib/utils/quizGrader";
 import { sendNotification } from "@/lib/notifications";
 import { parsePagination, paginationMeta } from "@/lib/utils/pagination";
@@ -142,7 +143,7 @@ export async function POST(
       course: id,
     });
 
-    if (!assignment || (!assignment.isPublished && !perms.canEdit)) {
+    if (!assignment || (!isPublishedForLearners(assignment) && !perms.canEdit)) {
       return NextResponse.json(
         { error: "Assignment not found" },
         { status: 404 }

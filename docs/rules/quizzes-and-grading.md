@@ -30,6 +30,13 @@ The server's deadline decides. A late submit is graded from the saved draft and 
 - Enforced in: `finalizeExpiredQuiz`, `quiz/submit/route.ts`, `components/quiz/QuizTimer.tsx`.
 - Tested in: `__tests__/integration/quiz/submit.test.ts` ("grades an expired attempt only from its saved draft answers and ignores late submitted answers", "returns the completed result without re-grading when submitted twice"), `__tests__/integration/assignments/grades-and-gradebook.test.ts` ("grades an expired attempt once when grades and gradebook read it together"), `components/quiz/QuizTimer.test.tsx` ("ignores changes to the device clock").
 
+## Quizzes without questions
+
+A quiz with no questions counts as unpublished for everyone but editors, whatever is stored: it is missing from assignment lists and detail, quiz status and start, grades, gradebook columns and totals, and tutor context. Editors see it, with an empty question list. Publishing one is refused, and removing the last question of a published quiz makes it a draft. An unfinished attempt on an emptied quiz is not graded, and stored attempts and grades are not changed. Course generation creates module tests as drafts.
+
+- Enforced in: `lib/utils/quizAvailability.ts`, `expiredAttempt`, the assignment routes under `app/api/courses/[id]/assignments/`, and `ai.generate-syllabus` in `lib/queue/handlers/aiGeneration.ts`.
+- Tested in: `__tests__/integration/quiz/emptyQuiz.test.ts` ("is hidden from learners wherever assignments are read or started", "is left out of gradebook columns and totals", "goes back to draft when its last question is removed, keeping attempts and grades", "does not grade an expired attempt left on it"), `lib/ai/services/tutorContext.test.ts` ("treats a quiz with no questions as unpublished for non-editors"), `__tests__/integration/queue/aiGeneration.test.ts`.
+
 ## Scaling and points changes
 
 An attempt scores as its share of the question points it was graded against, on the assignment's points. The best share counts. Changing the assignment's points keeps the percentage. Editing questions does not move earlier results.
@@ -57,4 +64,4 @@ Editors grade submissions in `submitted` status. A concurrent change gets 409.
 - Untimed attempts never expire.
 - Legacy scaling is inferred from the stored values.
 - Attempts stored without a question total are scaled against the current questions until a retake records one.
-- Module tests created by course generation start with no questions.
+- Module tests created by course generation start with no questions, and nothing fills them in.

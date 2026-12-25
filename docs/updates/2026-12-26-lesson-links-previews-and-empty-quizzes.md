@@ -2,3 +2,4 @@
 
 - Lessons without a video or file link save. An empty link field means no link.
 - Signed-out visitors can open the preview of a published or unlisted course.
+- Quizzes with no questions are hidden from learners and can't be published. New module tests start as drafts.

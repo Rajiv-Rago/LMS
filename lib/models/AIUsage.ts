@@ -1,6 +1,6 @@
 import mongoose, { Schema, Document, Types } from "mongoose";
 
-export type AIUsageCategory = "questions" | "credits";
+export type AIUsageCategory = "questions" | "credits" | "intake";
 
 export interface IAIUsage extends Document {
   _id: Types.ObjectId;
@@ -22,7 +22,7 @@ const AIUsageSchema = new Schema<IAIUsage>(
     },
     category: {
       type: String,
-      enum: ["questions", "credits"],
+      enum: ["questions", "credits", "intake"],
       required: true,
     },
     dateKey: {

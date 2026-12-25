@@ -16,10 +16,10 @@ Sign-in uses Auth.js (email and password, Google, GitHub). API routes accept a s
 
 ## Verified email
 
-Publishing a course, the tutor, dashboard and YouTube generation, module and lesson generation, and resource refresh require a verified email. Signing in does not.
+Publishing a course, the tutor, the course intake, dashboard and YouTube generation, module and lesson generation, and resource refresh require a verified email. Signing in does not.
 
-- Enforced in: `requireVerifiedEmail` in `lib/auth/middleware.ts`, called by the course update route and AI routes.
-- Tested in: no dedicated test found.
+- Enforced in: `requireVerifiedEmail` in `lib/auth/middleware.ts`, called by the course update route, the course intake and AI routes.
+- Tested in: `app/api/courses/diagnostic/route.test.ts` ("requires a verified email"). No dedicated test found for the other routes.
 
 ## Editors
 

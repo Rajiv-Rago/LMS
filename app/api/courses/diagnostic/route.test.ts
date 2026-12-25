@@ -4,10 +4,12 @@ import { loadAssessment, saveAssessment } from "@/lib/ai/intake/store";
 import { connectTestDb, clearTestDb, disconnectTestDb } from "@/__tests__/helpers/db";
 import { env } from "@/lib/env";
 import { MAX_COURSE_CONTEXT_LENGTH } from "@/lib/validation/coursePlanning";
+import AIUsage from "@/lib/models/AIUsage";
 
 const mockGenerate = jest.fn();
-const mockAuthenticate = jest.fn().mockResolvedValue({ userId: "learner-1" });
-jest.mock("@/lib/auth", () => ({ authenticate: (...args: unknown[]) => mockAuthenticate(...args), requireCsrf: jest.fn().mockReturnValue(null) }));
+const learner = { userId: "507f1f77bcf86cd799439011", role: "user", subscriptionTier: "free", emailVerified: true };
+const mockAuthenticate = jest.fn();
+jest.mock("@/lib/auth", () => ({ authenticate: (...args: unknown[]) => mockAuthenticate(...args), requireCsrf: jest.fn().mockReturnValue(null), requireVerifiedEmail: jest.requireActual("@/lib/auth/middleware").requireVerifiedEmail }));
 jest.mock("@/lib/ai/utils/providerResolver", () => ({ resolveProvider: jest.fn(() => ({ provider: "openai", apiKey: "test" })) }));
 jest.mock("@/lib/ai", () => ({ createAIProvider: () => ({ generateText: mockGenerate }) }));
 jest.mock("@/lib/logger", () => ({ captureException: jest.fn() }));
@@ -29,7 +31,7 @@ async function knowledge() {
 }
 beforeAll(connectTestDb, 60000);
 afterAll(disconnectTestDb);
-beforeEach(() => { mockGenerate.mockReset(); mockAuthenticate.mockResolvedValue({ userId: "learner-1" }); env.DIAGNOSTIC_MAX_ITERATIONS = 5; });
+beforeEach(() => { mockGenerate.mockReset(); mockAuthenticate.mockResolvedValue(learner); env.DIAGNOSTIC_MAX_ITERATIONS = 5; env.AI_RATE_LIMIT_ENABLED = true; });
 afterEach(clearTestDb);
 
 it("persists Unicode context server-side without exposing state or answer keys", async () => {
@@ -39,7 +41,7 @@ it("persists Unicode context server-side without exposing state or answer keys",
   expect(s.token).toHaveLength(36);
   expect(s.round).toBe(0);
   expect(s.questionCount).toBe(0);
-  expect((await loadAssessment(s.token, "learner-1"))?.state.context).toBe(context);
+  expect((await loadAssessment(s.token, learner.userId))?.state.context).toBe(context);
   respond(decision); respond({ questions: [q] });
   const k = await post({ action: "goals", token: s.token, revision: s.revision, goalIndex: 0 });
   expect(k.questions[0]).not.toHaveProperty("correctIndex");
@@ -62,7 +64,7 @@ it("resumes the exact pending round and rejects stale or duplicate answer submis
   respond({ questions: [{ ...q, question: "How do you handle a failed file operation?", topic: "Errors" }, { ...q, question: "What should a function return?", topic: "Return values" }] });
   const next = await post({ action: "evaluate", token: k.token, revision: k.revision, answers: [0], explanation: "I use scripts" });
   expect(next.phase).toBe("knowledge");
-  const row = await loadAssessment(k.token, "learner-1");
+  const row = await loadAssessment(k.token, learner.userId);
   expect(row?.state.history[0]).toMatchObject({ answer: 0, explanation: "I use scripts" });
   expect((await post({ action: "evaluate", token: k.token, revision: k.revision, answers: [1] })).status).toBe(409);
   respond({ ...decision, sufficient: true, strengths: ["Functions"], knowledge_gaps: ["Errors"] });
@@ -74,7 +76,7 @@ it("resumes the exact pending round and rejects stale or duplicate answer submis
 });
 it("does not allow another learner to read or skip an assessment", async () => {
   const k = await knowledge();
-  mockAuthenticate.mockResolvedValue({ userId: "other" });
+  mockAuthenticate.mockResolvedValue({ ...learner, userId: "507f1f77bcf86cd799439012" });
   expect((await post({ action: "resume", token: k.token })).status).toBe(404);
   expect((await post({ action: "skip", token: k.token, revision: k.revision })).status).toBe(404);
 });
@@ -92,7 +94,7 @@ it("keeps partial answers on invalid LLM output", async () => {
   const done = await post({ action: "evaluate", token: k.token, revision: k.revision, answers: [0] });
   expect(done.completionReason).toBe("error");
   expect(done.profile.observedStrengths).toEqual(["Functions"]);
-  expect((await loadAssessment(k.token, "learner-1"))?.state.history[0].answer).toBe(0);
+  expect((await loadAssessment(k.token, learner.userId))?.state.history[0].answer).toBe(0);
 });
 it("rejects malformed answers and oversized context before calling the model", async () => {
   expect((await post({ action: "start", topic: "Python", additionalContext: "x".repeat(MAX_COURSE_CONTEXT_LENGTH + 1) })).status).toBe(400);
@@ -109,8 +111,61 @@ it("bounds provider timeout and forwards cancellation", async () => {
 }, 30000);
 it("atomically accepts only one concurrent state update", async () => {
   const s = await start();
-  const record = (await loadAssessment(s.token, "learner-1"))!;
+  const record = (await loadAssessment(s.token, learner.userId))!;
   const results = await Promise.all([saveAssessment(record, record.state), saveAssessment(record, record.state)]);
   expect(results.filter(Boolean)).toHaveLength(1);
-  expect((await loadAssessment(s.token, "learner-1"))?.revision).toBe(1);
+  expect((await loadAssessment(s.token, learner.userId))?.revision).toBe(1);
+});
+
+const used = async () => (await AIUsage.findOne({ user: learner.userId, category: "intake" }))?.count ?? 0;
+const fill = (count: number) => AIUsage.updateOne(
+  { user: learner.userId, category: "intake", dateKey: new Date().toISOString().slice(0, 10) },
+  { $set: { count } }, { upsert: true },
+);
+
+it("requires a verified email", async () => {
+  mockAuthenticate.mockResolvedValue({ ...learner, emailVerified: false });
+  expect((await post({ action: "start", topic: "Python" })).status).toBe(403);
+  expect(mockGenerate).not.toHaveBeenCalled();
+  expect(await used()).toBe(0);
+});
+it("counts each request that may call a model, and no others", async () => {
+  const k = await knowledge();
+  expect(await used()).toBe(2);
+  await post({ action: "resume", token: k.token });
+  await post({ action: "evaluate", token: k.token, revision: k.revision + 1, answers: [0] });
+  await post({ action: "skip", token: k.token, revision: k.revision });
+  await post({ action: "evaluate", token: k.token, revision: k.revision + 1, answers: [0] });
+  expect(await used()).toBe(2);
+  respond({ goals: ["Automate files", "Build APIs", "Analyze data"] });
+  const s = await post({ action: "start", topic: "Python" });
+  await post({ action: "skip", token: s.token, revision: s.revision });
+  expect(await used()).toBe(3);
+});
+it("returns 429 before calling the model and still allows resume and skip", async () => {
+  const k = await knowledge();
+  await fill(60);
+  mockGenerate.mockClear();
+  const response = await POST(new NextRequest("http://localhost/api/courses/diagnostic", { method: "POST", body: JSON.stringify({ action: "evaluate", token: k.token, revision: k.revision, answers: [0] }) }));
+  expect(response.status).toBe(429);
+  expect(response.headers.get("X-RateLimit-Limit")).toBe("60");
+  expect(response.headers.get("X-RateLimit-Remaining")).toBe("0");
+  expect(await response.json()).toMatchObject({ limit: 60, used: 60, remaining: 0, resetAt: expect.any(String) });
+  expect((await post({ action: "start", topic: "Python" })).status).toBe(429);
+  expect(mockGenerate).not.toHaveBeenCalled();
+  expect((await post({ action: "resume", token: k.token })).revision).toBe(k.revision);
+  expect((await post({ action: "skip", token: k.token, revision: k.revision })).phase).toBe("summary");
+});
+it("lets only one of several concurrent requests take the last use", async () => {
+  await AIUsage.init();
+  await fill(59);
+  mockGenerate.mockResolvedValue({ content: JSON.stringify({ goals: ["A", "B", "C"] }) });
+  const results = await Promise.all([1, 2, 3, 4].map(() => post({ action: "start", topic: "Python" })));
+  expect(results.map(r => r.status).sort()).toEqual([200, 429, 429, 429]);
+  expect(mockGenerate).toHaveBeenCalledTimes(1);
+});
+it("does not count when rate limiting is off", async () => {
+  env.AI_RATE_LIMIT_ENABLED = false;
+  await start();
+  expect(await used()).toBe(0);
 });

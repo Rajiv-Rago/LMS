@@ -82,7 +82,7 @@ export default function AppShell({
   return (
     <BreadcrumbContext.Provider value={setCrumbs}>
     <div
-      className="min-h-screen bg-zinc-50 dark:bg-zinc-950"
+      className="min-h-screen bg-zinc-50 dark:bg-zinc-950 [--bottom-nav-h:calc(4rem+env(safe-area-inset-bottom))] lg:[--bottom-nav-h:0px]"
       style={
         {
           "--sidebar-w": desktopHidden ? "0px" : `${sidebarWidth}px`,
@@ -117,7 +117,7 @@ export default function AppShell({
       <aside
         aria-label="Main navigation"
         style={{ width: sidebarWidth }}
-        className={`fixed inset-y-0 left-0 z-50 bg-white dark:bg-zinc-900 border-r border-zinc-200 dark:border-zinc-800 transform ${
+        className={`fixed inset-y-0 left-0 z-[65] bg-white dark:bg-zinc-900 border-r border-zinc-200 dark:border-zinc-800 transform ${
           resizing ? "" : "transition-transform duration-200 ease-in-out"
         } ${sidebarOpen ? "translate-x-0" : "-translate-x-full"} ${
           desktopHidden ? "lg:-translate-x-full" : "lg:translate-x-0"
@@ -214,7 +214,7 @@ export default function AppShell({
       {/* Overlay */}
       {sidebarOpen && (
         <div
-          className="fixed inset-0 z-40 bg-black/50 lg:hidden"
+          className="fixed inset-0 z-[64] bg-black/50 lg:hidden"
           onClick={() => setSidebarOpen(false)}
           aria-hidden="true"
         />
@@ -223,7 +223,7 @@ export default function AppShell({
       {/* Main content */}
       <main
         id="main-content"
-        className={`lg:pl-[var(--sidebar-w)] pt-14 lg:pt-0 pb-16 lg:pb-0 ${
+        className={`lg:pl-[var(--sidebar-w)] pt-14 lg:pt-0 pb-[calc(4rem+env(safe-area-inset-bottom))] lg:pb-0 ${
           resizing ? "" : "lg:transition-[padding-left] lg:duration-200"
         }`}
       >

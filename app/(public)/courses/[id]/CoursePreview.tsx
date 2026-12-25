@@ -223,9 +223,11 @@ export default function CoursePreview({ courseId }: { courseId: string }) {
   const creatorLabel = isAICourse
     ? `Created by ${creatorName} with AI`
     : `Created by ${creatorName}`;
+  const showMobileEnrollBar = !permissions?.canEdit && !!permissions?.canEnroll;
 
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+    <div>
+      <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
       <div className="lg:flex lg:gap-8">
         <div className="flex-1 min-w-0">
           {course.moderationRemovedAt && (
@@ -320,7 +322,7 @@ export default function CoursePreview({ courseId }: { courseId: string }) {
             {permissions?.canEdit ? (
               <>
                 <Link
-                  href={`/courses/${courseId}/modules`}
+                  href={`/courses/${courseId}/overview`}
                   className="block w-full text-center rounded-lg font-medium px-4 py-2 text-sm text-white bg-indigo-600 hover:bg-indigo-500"
                 >
                   Edit Course
@@ -335,7 +337,7 @@ export default function CoursePreview({ courseId }: { courseId: string }) {
               </>
             ) : permissions?.isEnrolled ? (
               <Link
-                href={`/courses/${courseId}/modules`}
+                href={`/courses/${courseId}/overview`}
                 className="block w-full text-center rounded-lg font-medium px-4 py-2 text-sm text-white bg-indigo-600 hover:bg-indigo-500"
               >
                 Continue Learning
@@ -375,9 +377,10 @@ export default function CoursePreview({ courseId }: { courseId: string }) {
           </div>
         </div>
       </div>
+      </div>
 
-      {!permissions?.canEdit && permissions?.canEnroll && (
-        <div className="lg:hidden fixed bottom-0 left-0 right-0 p-4 bg-white dark:bg-zinc-900 border-t border-zinc-200 dark:border-zinc-800 z-40">
+      {showMobileEnrollBar && (
+        <div className="lg:hidden sticky bottom-[var(--bottom-nav-h,0px)] p-4 bg-white dark:bg-zinc-900 border-t border-zinc-200 dark:border-zinc-800 z-40">
           <Button
             variant="primary"
             className="w-full py-3"

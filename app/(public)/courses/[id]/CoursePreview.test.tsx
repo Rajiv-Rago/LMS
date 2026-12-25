@@ -244,4 +244,87 @@ describe("CoursePreview", () => {
     await screen.findByText("Admin View");
     expect(screen.queryByRole("button", { name: /Enroll for Free/i })).not.toBeInTheDocument();
   });
+
+  it("links Edit Course to the course overview page", async () => {
+    render(<CoursePreview courseId="course-1" />);
+
+    const editLink = await screen.findByRole("link", { name: "Edit Course" });
+    expect(editLink).toHaveAttribute("href", "/courses/course-1/overview");
+  });
+
+  it("links Continue Learning to the course overview page for enrolled learners", async () => {
+    (global.fetch as jest.Mock).mockImplementation((url: string | URL | Request) => {
+      const urlString = typeof url === "string" ? url : url.toString();
+      if (urlString === "/api/courses/course-1") {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            course: {
+              _id: "course-1",
+              title: "Enrolled Course",
+              description: "Already enrolled",
+              instructor: { _id: "user-1", name: "Teacher" },
+              enrolledCount: 5,
+              accessLevel: "published",
+              modules: [],
+            },
+            permissions: {
+              canEdit: false,
+              canEnroll: false,
+              isEnrolled: true,
+              isInstructor: false,
+              isSharedWith: false,
+            },
+          }),
+        } as Response);
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ modules: [] }) } as Response);
+    });
+
+    render(<CoursePreview courseId="course-1" />);
+
+    const continueLink = await screen.findByRole("link", { name: "Continue Learning" });
+    expect(continueLink).toHaveAttribute("href", "/courses/course-1/overview");
+  });
+
+  it("uses a sticky mobile enroll bar offset above the bottom nav so the public footer stays reachable", async () => {
+    (global.fetch as jest.Mock).mockImplementation((url: string | URL | Request) => {
+      const urlString = typeof url === "string" ? url : url.toString();
+      if (urlString === "/api/courses/course-1") {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            course: {
+              _id: "course-1",
+              title: "Public Course",
+              description: "Open course",
+              instructor: { _id: "user-1", name: "Teacher" },
+              enrolledCount: 3,
+              accessLevel: "published",
+              modules: [],
+            },
+            permissions: {
+              canEdit: false,
+              canEnroll: true,
+              isEnrolled: false,
+              isInstructor: false,
+              isSharedWith: false,
+            },
+          }),
+        } as Response);
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ modules: [] }) } as Response);
+    });
+
+    render(<CoursePreview courseId="course-1" />);
+
+    const enrollButtons = await screen.findAllByRole("button", { name: /Enroll for Free/i });
+    const mobileBar = enrollButtons
+      .map((btn) => btn.closest("div.sticky"))
+      .find((el): el is HTMLDivElement => el !== null);
+    expect(mobileBar).toBeDefined();
+    expect(mobileBar?.className).toContain("bottom-[var(--bottom-nav-h,0px)]");
+    expect(mobileBar?.className).toContain("lg:hidden");
+    expect(mobileBar?.className).not.toContain("fixed");
+  });
 });

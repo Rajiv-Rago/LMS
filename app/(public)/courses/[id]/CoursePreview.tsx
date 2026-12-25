@@ -226,11 +226,8 @@ export default function CoursePreview({ courseId }: { courseId: string }) {
   const showMobileEnrollBar = !permissions?.canEdit && !!permissions?.canEnroll;
 
   return (
-    <div
-      className={`max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 pt-12 ${
-        showMobileEnrollBar ? "pb-28 lg:pb-12" : "pb-12"
-      }`}
-    >
+    <div>
+      <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
       <div className="lg:flex lg:gap-8">
         <div className="flex-1 min-w-0">
           {course.moderationRemovedAt && (
@@ -380,9 +377,10 @@ export default function CoursePreview({ courseId }: { courseId: string }) {
           </div>
         </div>
       </div>
+      </div>
 
       {showMobileEnrollBar && (
-        <div className="lg:hidden fixed bottom-[var(--bottom-nav-h,0px)] left-0 right-0 p-4 bg-white dark:bg-zinc-900 border-t border-zinc-200 dark:border-zinc-800 z-40">
+        <div className="lg:hidden sticky bottom-[var(--bottom-nav-h,0px)] p-4 bg-white dark:bg-zinc-900 border-t border-zinc-200 dark:border-zinc-800 z-40">
           <Button
             variant="primary"
             className="w-full py-3"

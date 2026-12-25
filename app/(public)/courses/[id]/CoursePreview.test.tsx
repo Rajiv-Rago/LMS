@@ -287,7 +287,7 @@ describe("CoursePreview", () => {
     expect(continueLink).toHaveAttribute("href", "/courses/course-1/overview");
   });
 
-  it("offsets the mobile enroll bar above the bottom nav when rendered inside AppShell", async () => {
+  it("uses a sticky mobile enroll bar offset above the bottom nav so the public footer stays reachable", async () => {
     (global.fetch as jest.Mock).mockImplementation((url: string | URL | Request) => {
       const urlString = typeof url === "string" ? url : url.toString();
       if (urlString === "/api/courses/course-1") {
@@ -320,10 +320,11 @@ describe("CoursePreview", () => {
 
     const enrollButtons = await screen.findAllByRole("button", { name: /Enroll for Free/i });
     const mobileBar = enrollButtons
-      .map((btn) => btn.closest("div.fixed"))
+      .map((btn) => btn.closest("div.sticky"))
       .find((el): el is HTMLDivElement => el !== null);
     expect(mobileBar).toBeDefined();
     expect(mobileBar?.className).toContain("bottom-[var(--bottom-nav-h,0px)]");
     expect(mobileBar?.className).toContain("lg:hidden");
+    expect(mobileBar?.className).not.toContain("fixed");
   });
 });

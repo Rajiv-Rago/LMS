@@ -17,7 +17,7 @@ function TriggerToast() {
 }
 
 describe("ToastProvider", () => {
-  it("positions toasts above the mobile bottom nav and at bottom-4 on desktop", () => {
+  it("positions toasts at the top clear of the header on mobile and bottom-right on desktop", () => {
     const { container } = render(
       <ToastProvider>
         <TriggerToast />
@@ -27,8 +27,10 @@ describe("ToastProvider", () => {
     const liveRegion = container.querySelector('[aria-live="polite"]');
     expect(liveRegion).not.toBeNull();
     expect(liveRegion?.className).toContain(
-      "bottom-[calc(4rem+env(safe-area-inset-bottom)+1rem)]"
+      "top-[calc(4rem+env(safe-area-inset-top)+0.5rem)]"
     );
+    expect(liveRegion?.className).toContain("bottom-auto");
+    expect(liveRegion?.className).toContain("lg:top-auto");
     expect(liveRegion?.className).toContain("lg:bottom-4");
     expect(screen.getByRole("button", { name: "Show toast" })).toBeInTheDocument();
   });

@@ -63,7 +63,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       {children}
       <div
         aria-live="polite"
-        className="fixed bottom-[calc(4rem+env(safe-area-inset-bottom)+1rem)] lg:bottom-4 right-4 z-[100] flex flex-col gap-2 w-80 max-w-[calc(100vw-2rem)]"
+        className="fixed top-[calc(4rem+env(safe-area-inset-top)+0.5rem)] bottom-auto lg:top-auto lg:bottom-4 right-4 z-[100] flex flex-col gap-2 w-80 max-w-[calc(100vw-2rem)]"
       >
         {state.toasts.map((toast) => (
           <ToastItem key={toast.id} toast={toast} onDismiss={state.removeToast} />

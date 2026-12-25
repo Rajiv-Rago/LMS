@@ -10,5 +10,5 @@ export default function CourseOverviewPage({
 }) {
   const { id } = use(params);
 
-  return <CoursePreview courseId={id} />;
+  return <CoursePreview courseId={id} mode="overview" />;
 }

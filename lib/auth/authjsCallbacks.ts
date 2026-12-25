@@ -18,6 +18,7 @@ export const authCallbacks = {
         account,
         profile,
         linkUserId: linkIntent?.userId,
+        linkSessionVersion: linkIntent?.sessionVersion,
       });
 
       if (linkIntent) await clearOAuthLinkIntent();

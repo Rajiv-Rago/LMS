@@ -10,7 +10,7 @@ Daily allowances reset at midnight UTC.
 | plus | 100 | 200 | 300 |
 | admin | unlimited | unlimited | unlimited |
 
-An intake request is counted before it may call a model: starting an intake, choosing a goal and submitting answers. Resuming, skipping and rejected requests are free and stay available at the limit. Nothing is counted when no provider is configured.
+An intake request is counted before it may call a model: starting an intake, choosing a goal and submitting answers. Resuming, skipping and invalid requests are free and stay available at the limit. Nothing is counted when no provider is configured.
 
 `AI_RATE_LIMIT_ENABLED=false` turns limits off. Starting a course generation or content generation costs 1 credit. Module and course-wide generation cost 1 per pending lesson. A single lesson costs 1. A single request for an empty lesson gets 409 while bulk generation has its module reserved, because the bulk request will write it. Course requests are charged only once they are valid and a provider is configured. A first set of learning resources is free; replacing one costs 1.
 

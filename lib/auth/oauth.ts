@@ -20,6 +20,7 @@ interface OAuthSignInParams {
   account: Account;
   profile?: Profile;
   linkUserId?: string;
+  linkSessionVersion?: number;
 }
 
 interface TrustedOAuthEmail {
@@ -34,6 +35,7 @@ export async function resolveOAuthSignIn({
   account,
   profile,
   linkUserId,
+  linkSessionVersion = 0,
 }: OAuthSignInParams): Promise<OAuthAppUser | null> {
   if (!isOAuthProvider(account.provider) || !account.providerAccountId) {
     return null;
@@ -89,6 +91,7 @@ export async function resolveOAuthSignIn({
       profile,
       trustedEmail,
       userId: linkUserId,
+      sessionVersion: linkSessionVersion,
     });
   }
 
@@ -150,12 +153,14 @@ async function linkOAuthAccount({
   profile,
   trustedEmail,
   userId,
+  sessionVersion,
 }: {
   account: Account;
   provider: OAuthProvider;
   profile?: Profile;
   trustedEmail: TrustedOAuthEmail;
   userId: string;
+  sessionVersion: number;
 }): Promise<OAuthAppUser | null> {
   const user = await User.findById(userId);
   if (!user) {
@@ -165,6 +170,13 @@ async function linkOAuthAccount({
       provider,
       { reason: "link_user_missing" }
     );
+    return null;
+  }
+
+  if ((user.sessionVersion ?? 0) !== sessionVersion) {
+    await logOAuthAudit("oauth.login.rejected", user._id, provider, {
+      reason: "link_intent_expired",
+    });
     return null;
   }
 
@@ -179,7 +191,7 @@ async function linkOAuthAccount({
     return null;
   }
 
-  await OAuthAccount.create({
+  const link = await OAuthAccount.create({
     provider,
     providerAccountId: account.providerAccountId,
     userId: user._id,
@@ -190,6 +202,19 @@ async function linkOAuthAccount({
     linkedAt: new Date(),
     lastLoginAt: new Date(),
   });
+
+  // A password reset during linking takes the new link with it
+  const unchanged = await User.exists({
+    _id: user._id,
+    sessionVersion: sessionVersion || { $in: [0, null] },
+  });
+  if (!unchanged) {
+    await link.deleteOne();
+    await logOAuthAudit("oauth.login.rejected", user._id, provider, {
+      reason: "link_intent_expired",
+    });
+    return null;
+  }
 
   await logOAuthAudit("oauth.account.linked", user._id, provider);
   await logOAuthAudit("oauth.login.success", user._id, provider);

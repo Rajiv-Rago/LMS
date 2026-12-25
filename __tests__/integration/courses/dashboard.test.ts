@@ -94,32 +94,47 @@ const emptyGetResponses = {
     configuredProviders: [],
     availableModels: [],
   },
-  "/api/courses/ai/my-courses": { courses: [] },
-  "/api/courses?enrolled=true": { courses: [], pagination: {} },
+  "/api/courses/learning": { courses: [] },
 };
 
 const populatedGetResponses = {
-  "/api/courses/ai/my-courses": {
+  "/api/courses/learning": {
     courses: [
       {
         _id: "gen-1",
         title: "Python Mastery",
         description: "Learn Python from scratch",
-        modules: [{ lessons: [{}, {}] }],
+        relation: "created",
+        instructor: { name: "Alex" },
+        moduleCount: 1,
+        lessonCount: 2,
+        progress: {
+          completedCount: 1,
+          totalCount: 2,
+          percent: 50,
+          isComplete: false,
+          continueLesson: { moduleId: "mod-1", lessonId: "les-2", title: "Functions" },
+          lastVisitedAt: "2026-12-26T00:00:00.000Z",
+        },
       },
-    ],
-  },
-  "/api/courses?enrolled=true": {
-    courses: [
       {
         _id: "enr-1",
         title: "Web Dev 101",
         description: "Intro to web development",
+        relation: "joined",
         instructor: { name: "Jane" },
-        modules: [{ lessons: [{}] }],
+        moduleCount: 1,
+        lessonCount: 1,
+        progress: {
+          completedCount: 0,
+          totalCount: 1,
+          percent: 0,
+          isComplete: false,
+          continueLesson: { moduleId: "mod-2", lessonId: "les-1", title: "HTML" },
+          lastVisitedAt: null,
+        },
       },
     ],
-    pagination: {},
   },
 };
 
@@ -303,15 +318,25 @@ describe("DashboardPage", () => {
 
     it("shows limit message when limit reached", async () => {
       const limitResponses = {
-        "/api/courses/ai/my-courses": {
+        "/api/courses/learning": {
           courses: Array.from({ length: 5 }, (_, i) => ({
             _id: `gen-${i}`,
             title: `Course ${i}`,
             description: "desc",
-            modules: [],
+            relation: "created",
+            instructor: { name: "Alex" },
+            moduleCount: 0,
+            lessonCount: 0,
+            progress: {
+              completedCount: 0,
+              totalCount: 0,
+              percent: 0,
+              isComplete: false,
+              continueLesson: null,
+              lastVisitedAt: null,
+            },
           })),
         },
-        "/api/courses?enrolled=true": { courses: [], pagination: {} },
       };
       mockFetchResponses(limitResponses);
       render(React.createElement(DashboardPage));

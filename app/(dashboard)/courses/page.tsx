@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState, useRef } from "react";
-import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useState } from "react";
 import { BookOpen, RotateCcw, Trash2 } from "lucide-react";
+import CourseCard, { type CourseCardBadge } from "@/components/dashboard/CourseCard";
 import { fetchAllPages } from "@/lib/utils/fetchAllPages";
 import IncompleteListNotice from "@/components/ui/IncompleteListNotice";
 import { Skeleton, SkeletonCard } from "@/components/ui/Skeleton";
@@ -40,7 +40,6 @@ type Filter = "all" | "created" | "enrolled";
 type TrashStatus = "loading" | "loaded" | "error";
 
 export default function CoursesPage() {
-  const router = useRouter();
   const confirm = useConfirm();
   const toast = useToast();
   const [user, setUser] = useState<User | null>(null);
@@ -57,8 +56,6 @@ export default function CoursesPage() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
-  const [menuOpen, setMenuOpen] = useState<string | null>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
 
   const fetchCourses = useCallback(async () => {
     const { response, items, complete } = await fetchAllPages<Course>(
@@ -124,16 +121,6 @@ export default function CoursesPage() {
     void fetchTrash();
   }, [user, fetchTrash]);
 
-  useEffect(() => {
-    function handleClick(e: MouseEvent) {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setMenuOpen(null);
-      }
-    }
-    document.addEventListener("mousedown", handleClick);
-    return () => document.removeEventListener("mousedown", handleClick);
-  }, []);
-
   const isOwner = (course: Course) =>
     user && (course.instructor?._id === user.id || course.owner === user.id);
 
@@ -150,7 +137,6 @@ export default function CoursesPage() {
     );
 
   const handleDelete = async (courseId: string, courseTitle: string) => {
-    setMenuOpen(null);
     const message =
       autoPurgeEnabled === true && retentionDays !== null
         ? `Move "${courseTitle}" to Trash? You can restore it from Trash for ${retentionDays} ${retentionDays === 1 ? "day" : "days"} before it is permanently deleted.`
@@ -297,73 +283,29 @@ export default function CoursesPage() {
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
           {filteredCourses.map((course) => {
-            const owned = isOwner(course);
-            const isEnrolled = course.isEnrolled;
+            const owned = Boolean(isOwner(course));
+            const isEnrolled = Boolean(course.isEnrolled);
+            const badges: CourseCardBadge[] = [];
+            if (!course.isPublished && owned && !course.owner) {
+              badges.push({ label: "Draft", tone: "amber" });
+            }
+            if (isEnrolled && !owned) {
+              badges.push({ label: "Enrolled", tone: "emerald" });
+            }
 
             return (
-              <div
+              <CourseCard
                 key={course._id}
-                onClick={() => router.push(`/courses/${course._id}/overview`)}
-                className="relative cursor-pointer bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-indigo-500 dark:hover:border-indigo-500 transition-colors overflow-hidden"
-              >
-                <div className="p-4">
-                  <div className="flex items-start justify-between">
-                    <h3 className="text-base font-semibold text-zinc-900 dark:text-white truncate flex-1">
-                      {course.title}
-                    </h3>
-                    <div className="flex items-center gap-1 ml-2">
-                      {!course.isPublished && owned && !course.owner && (
-                        <span className="px-2 py-1 text-xs bg-yellow-100 dark:bg-yellow-900/50 text-yellow-700 dark:text-yellow-300 rounded">
-                          Draft
-                        </span>
-                      )}
-                      {owned && (
-                        <div ref={menuOpen === course._id ? menuRef : null} className="relative">
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setMenuOpen(menuOpen === course._id ? null : course._id);
-                            }}
-                            className="p-1 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300 transition-colors"
-                            aria-label="Course actions"
-                          >
-                            <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
-                              <path d="M10 6a2 2 0 110-4 2 2 0 010 4zM10 12a2 2 0 110-4 2 2 0 010 4zM10 18a2 2 0 110-4 2 2 0 010 4z" />
-                            </svg>
-                          </button>
-                          {menuOpen === course._id && (
-                            <div className="absolute right-0 top-full mt-1 w-36 bg-white dark:bg-zinc-900 rounded-md border border-zinc-200 dark:border-zinc-800 shadow-lg z-50 py-1">
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleDelete(course._id, course.title);
-                                }}
-                                className="w-full text-left px-3 py-2 text-sm text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors"
-                              >
-                                Delete
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                  <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400 line-clamp-2">
-                    {course.description}
-                  </p>
-                  <div className="mt-4 flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
-                    <span>By {course.instructor?.name ?? "Deleted user"}</span>
-                    <span>{course.enrolledCount ?? 0} students</span>
-                  </div>
-                  {isEnrolled && !owned && (
-                    <div className="mt-3">
-                      <span className="px-2 py-1 text-xs bg-green-100 dark:bg-green-900/50 text-green-700 dark:text-green-300 rounded">
-                        Enrolled
-                      </span>
-                    </div>
-                  )}
-                </div>
-              </div>
+                courseId={course._id}
+                title={course.title}
+                description={course.description}
+                creatorName={course.instructor?.name ?? "Deleted user"}
+                badges={badges}
+                metaRight={`${course.enrolledCount ?? 0} students`}
+                onDelete={
+                  owned ? () => handleDelete(course._id, course.title) : undefined
+                }
+              />
             );
           })}
         </div>

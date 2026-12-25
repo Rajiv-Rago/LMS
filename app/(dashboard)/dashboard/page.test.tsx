@@ -8,6 +8,9 @@ import DashboardPage from "./page";
 
 const mockPush = jest.fn();
 const mockRefresh = jest.fn();
+const mockConfirm = jest.fn();
+const mockToastSuccess = jest.fn();
+const mockToastError = jest.fn();
 let jobStatus = "pending";
 
 jest.mock("next/navigation", () => ({
@@ -16,13 +19,13 @@ jest.mock("next/navigation", () => ({
 }));
 
 jest.mock("@/lib/hooks/useConfirm", () => ({
-  useConfirm: () => jest.fn(),
+  useConfirm: () => mockConfirm,
 }));
 
 jest.mock("@/lib/hooks/useToast", () => ({
   useToast: () => ({
-    success: jest.fn(),
-    error: jest.fn(),
+    success: mockToastSuccess,
+    error: mockToastError,
     info: jest.fn(),
   }),
 }));
@@ -35,7 +38,7 @@ beforeEach(() => {
   global.fetch = jest.fn((url: string | URL | Request, init?: RequestInit) => {
     const urlString = typeof url === "string" ? url : url.toString();
 
-    if (urlString.startsWith("/api/courses/ai/my-courses?")) {
+    if (urlString.startsWith("/api/courses/learning?")) {
       return Promise.resolve({
         ok: true,
         json: async () => ({ courses: [] }),
@@ -161,4 +164,163 @@ it("restores the dashboard configuration and resumes its assessment after refres
   await screen.findByText("Review your course plan");
   expect((global.fetch as jest.Mock).mock.calls.some(([url, init]) => url === "/api/courses/diagnostic" && JSON.parse(init.body).action === "resume")).toBe(true);
   expect((global.fetch as jest.Mock).mock.calls.some(([url]) => url === "/api/courses/generate")).toBe(false);
+});
+
+describe("Dashboard learning list, progress, delete and limit", () => {
+  const makeLearningCourse = (
+    id: string,
+    overrides: Record<string, unknown> = {}
+  ) => ({
+    _id: id,
+    title: `Course ${id}`,
+    description: `Description for ${id}`,
+    relation: "created",
+    instructor: { name: "Alex" },
+    moduleCount: 1,
+    lessonCount: 4,
+    progress: {
+      completedCount: 1,
+      totalCount: 4,
+      percent: 25,
+      isComplete: false,
+      continueLesson: { moduleId: "mod-1", lessonId: `les-${id}`, title: "Next lesson" },
+      lastVisitedAt: "2026-12-26T00:00:00.000Z",
+    },
+    ...overrides,
+  });
+
+  function mockLearningFetch(
+    courses: Array<Record<string, unknown>>,
+    user: Record<string, unknown> = { role: "user", subscriptionTier: "free" }
+  ) {
+    global.fetch = jest.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url);
+      if (u.startsWith("/api/courses/learning?")) {
+        return {
+          ok: true,
+          json: async () => ({
+            courses,
+            pagination: { page: 1, limit: 10, total: courses.length, pages: 1 },
+          }),
+        } as Response;
+      }
+      if (u === "/api/auth/me") {
+        return { ok: true, json: async () => ({ user }) } as Response;
+      }
+      if (u.startsWith("/api/courses/") && init?.method === "DELETE") {
+        return { ok: true, json: async () => ({ message: "Deleted" }) } as Response;
+      }
+      throw new Error(`Unexpected fetch ${u}`);
+    }) as jest.Mock;
+  }
+
+  it("shows created and joined courses with relation, progress, Continue link, and delete only for created courses", async () => {
+    mockConfirm.mockResolvedValue(true);
+    mockLearningFetch([
+      makeLearningCourse("c1", {
+        title: "My Python Course",
+        relation: "created",
+        instructor: { name: "Me" },
+      }),
+      makeLearningCourse("c2", {
+        title: "Joined Rust Course",
+        relation: "joined",
+        instructor: { name: "Sam" },
+        progress: {
+          completedCount: 2,
+          totalCount: 4,
+          percent: 50,
+          isComplete: false,
+          continueLesson: { moduleId: "mod-2", lessonId: "les-rust", title: "Ownership" },
+          lastVisitedAt: "2026-12-26T00:00:00.000Z",
+        },
+      }),
+      makeLearningCourse("c3", {
+        title: "Generating Biology",
+        relation: "created",
+        lessonCount: 0,
+        syllabusStatus: "generating",
+        progress: {
+          completedCount: 0,
+          totalCount: 0,
+          percent: 0,
+          isComplete: false,
+          continueLesson: null,
+          lastVisitedAt: null,
+        },
+      }),
+    ]);
+
+    render(<DashboardPage />);
+
+    expect(await screen.findByRole("link", { name: "My Python Course" })).toHaveAttribute(
+      "href",
+      "/courses/c1/overview"
+    );
+    expect(screen.getByRole("link", { name: "Joined Rust Course" })).toHaveAttribute(
+      "href",
+      "/courses/c2/overview"
+    );
+    expect(screen.getByText("1 of 4 lessons done")).toBeInTheDocument();
+    expect(screen.getByText("2 of 4 lessons done")).toBeInTheDocument();
+    expect(screen.getByText("Joined")).toBeInTheDocument();
+    expect(screen.getAllByText("Created")).toHaveLength(2);
+    expect(screen.queryByText(/0 of 0/)).not.toBeInTheDocument();
+
+    const continueLinks = screen.getAllByRole("link", { name: "Continue" });
+    expect(continueLinks.map((l) => l.getAttribute("href"))).toEqual([
+      "/courses/c1/modules/mod-1/lessons/les-c1",
+      "/courses/c2/modules/mod-2/lessons/les-rust",
+    ]);
+
+    // Only the 2 created courses have a Course actions (Delete) menu; joined course does not
+    const actionButtons = screen.getAllByRole("button", { name: "Course actions" });
+    expect(actionButtons).toHaveLength(2);
+
+    // No nested interactive elements (buttons are not inside links or clickable divs)
+    for (const btn of actionButtons) {
+      expect(btn.closest("a")).toBeNull();
+    }
+  });
+
+  it("counts only created courses toward the free course limit", async () => {
+    // 4 created + 3 joined = 7 total, still under the 5 created-course limit
+    mockLearningFetch([
+      makeLearningCourse("cr-1", { relation: "created" }),
+      makeLearningCourse("cr-2", { relation: "created" }),
+      makeLearningCourse("cr-3", { relation: "created" }),
+      makeLearningCourse("cr-4", { relation: "created" }),
+      makeLearningCourse("jn-1", { relation: "joined" }),
+      makeLearningCourse("jn-2", { relation: "joined" }),
+      makeLearningCourse("jn-3", { relation: "joined" }),
+    ]);
+
+    render(<DashboardPage />);
+
+    await screen.findByRole("link", { name: "Course cr-1" });
+    expect(
+      screen.queryByText(/reached the limit of 5 generated courses/i)
+    ).not.toBeInTheDocument();
+
+    const input = screen.getByPlaceholderText("What do you want to learn?");
+    fireEvent.change(input, { target: { value: "Rust" } });
+    expect(screen.getByRole("button", { name: "Generate" })).toBeEnabled();
+  });
+
+  it("enforces the free course limit when 5 created courses exist", async () => {
+    mockLearningFetch([
+      makeLearningCourse("cr-1", { relation: "created" }),
+      makeLearningCourse("cr-2", { relation: "created" }),
+      makeLearningCourse("cr-3", { relation: "created" }),
+      makeLearningCourse("cr-4", { relation: "created" }),
+      makeLearningCourse("cr-5", { relation: "created" }),
+    ]);
+
+    render(<DashboardPage />);
+
+    await screen.findByRole("link", { name: "Course cr-1" });
+    expect(
+      screen.getByText(/reached the limit of 5 generated courses/i)
+    ).toBeInTheDocument();
+  });
 });

@@ -1,8 +1,8 @@
 # V1 scope and plan
 
-Draft for discussion, started 2026-12-25. This is a pending design, not how the app behaves; current behaviour is in [the business rules](../rules/README.md). Nothing here has been started.
+Draft for discussion, started 2026-12-25. This is a pending design, not how the app behaves; current behaviour is in [the business rules](../rules/README.md). Sprint 1 is built; later sprints haven't started.
 
-**Decided:** V1 is for solo learners, and Sprint 1 is agreed. **Everything else is a proposal** until it moves to [Decisions](#decisions).
+**Decided:** V1 is for solo learners, Sprint 1 is agreed, and V1 is built around AI-made courses. **Everything else is a proposal** until it moves to [Decisions](#decisions).
 
 Interface, legal and telemetry work is planned in [v1-interface-legal-telemetry.md](v1-interface-legal-telemetry.md).
 
@@ -141,7 +141,9 @@ Sizes are relative: S is a contained fix, M touches several files, L needs its o
 | 2.3 | Lessons use the learner's words, include practice and avoid invented claims | M | Rules 12–14; evals prefer the new version |
 | 2.4 | Intake asks for time and keeps what was typed | M | Rule 15; the course plan follows the stated time |
 | 2.5 | Detect cut-off lessons | S | Rule 16 |
-| 2.6 | Real module checks that creators can take | L | Rules 7–11 |
+| 2.6 | Module checks with AI-written questions that creators can take | L | Rules 7–11 |
+| 2.7 | Link to checks from the course page | S | A learner reaches every available check without typing an address |
+| 2.8 | Hide creating a course by hand | S | "New course" always starts from a topic; existing courses still open |
 
 ### Sprint 3: ready for testers
 
@@ -175,3 +177,4 @@ This plan sets product scope. The July [launch roadmap](../LAUNCH_READINESS_ROAD
 | 2026-12-25 | "Done" means the learner presses a button; no scroll or time tracking |
 | 2026-12-25 | A course is complete when every published lesson is done; checks are encouraged, not required |
 | 2026-12-25 | Progress is private to the learner |
+| 2026-12-26 | V1 focuses on AI-made courses: creating by hand is hidden, AI writes check questions, and the course page links to checks |

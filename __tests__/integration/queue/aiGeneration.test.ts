@@ -512,6 +512,8 @@ describe("ai.generate-syllabus handler", () => {
     expect(assignments).toHaveLength(1);
     expect(assignments[0].title.length).toBeLessThanOrEqual(200);
     expect(assignments[0].title.endsWith(" — Module Test")).toBe(true);
+    // No questions yet, so it stays a draft
+    expect(assignments[0].isPublished).toBe(false);
   });
 
   it("recalculates module status after YouTube video lessons are filled", async () => {

@@ -69,6 +69,12 @@ function checkRateLimit(
   return { allowed: true };
 }
 
+// The course preview and its share image are the only public paths under
+// /courses. Matching the id format keeps /courses/new and every subpage behind
+// sign-in. Next.js adds a suffix to the image's name.
+const PUBLIC_COURSE_PREVIEW =
+  /^\/courses\/[a-f\d]{24}(\/opengraph-image(-[a-z\d]+)?)?$/i;
+
 // --- Security Headers ---
 
 function addSecurityHeaders(response: NextResponse): void {
@@ -127,10 +133,11 @@ export const proxy = auth((request: AuthenticatedProxyRequest) => {
 
   // 2. Auth redirect for dashboard routes (edge-level)
   if (
-    pathname.startsWith("/dashboard") ||
-    pathname.startsWith("/courses") ||
-    pathname.startsWith("/profile") ||
-    pathname.startsWith("/settings")
+    !PUBLIC_COURSE_PREVIEW.test(pathname) &&
+    (pathname.startsWith("/dashboard") ||
+      pathname.startsWith("/courses") ||
+      pathname.startsWith("/profile") ||
+      pathname.startsWith("/settings"))
   ) {
     if (!request.auth) {
       const loginUrl = new URL("/login", request.url);

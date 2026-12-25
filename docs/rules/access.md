@@ -35,6 +35,13 @@ Instructors, owners and admins can change a course. Whoever creates a course is 
 - Enforced in: `getCoursePermissions`, `app/api/courses/route.ts`.
 - Tested in: `__tests__/integration/courses/accessLevel.test.ts` ("returns 404 for restricted course to unauthenticated user"), `__tests__/integration/courses/catalog.test.ts` ("excludes restricted and unlisted courses from catalog").
 
+## Public course preview
+
+The preview page `/courses/<id>` and its share image open without signing in; every other page under `/courses` sends signed-out visitors to sign-in. A course the visitor can't view (restricted, moderation-removed, trashed or missing) shows as not found, and its title and description stay out of the page metadata and preview image.
+
+- Enforced in: `proxy.ts`, `app/(public)/courses/[id]/page.tsx` and `opengraph-image.tsx`, `getCoursePermissions`.
+- Tested in: `proxy.test.ts` ("opens the course preview %s without a session", "still redirects %s to login"), `__tests__/integration/courses/publicPreview.test.ts` ("reveals nothing about a %s course", "names a %s course").
+
 ## Enrolment
 
 Signed-in users can enrol in unlisted or published courses that moderation hasn't removed. Restricted courses refuse new enrolments, and instructors can't enrol in their own course.

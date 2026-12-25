@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { z } from 'zod';
 import { Assignment, Lesson, Module } from '@/lib/models';
+import { isPublishedForLearners } from '@/lib/utils/quizAvailability';
 import type { ICourse } from '@/lib/models/Course';
 import type { TutorContext } from './tutor';
 
@@ -65,7 +66,7 @@ export async function resolveTutorContext(
     if (!canReadAssignments) throw new TutorContextError('Forbidden', 403);
     const assignment = await Assignment.findOne({ _id: page.entityId, course: course._id, deletedAt: null });
     if (!assignment) throw new TutorContextError('Assignment does not belong to this course');
-    if (!assignment.isPublished && !canViewDrafts) throw new TutorContextError('Assignment not found');
+    if (!isPublishedForLearners(assignment) && !canViewDrafts) throw new TutorContextError('Assignment not found');
     context.pageTitle = assignment.title;
     context.pageContent = JSON.stringify({ description: assignment.description, instructions: assignment.instructions });
   }

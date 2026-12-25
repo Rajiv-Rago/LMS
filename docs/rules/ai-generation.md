@@ -43,6 +43,13 @@ Only text lessons with no saved content and no video URL that nobody else is gen
 - Enforced in: `isLessonPendingGeneration` and `pendingLessonGenerationFilter`.
 - Tested in: `__tests__/integration/queue/generationRedesign.test.ts` ("leaves lessons with saved content byte-for-byte unchanged and does not charge for them", "keeps hand-written content when the syllabus outline changes").
 
+## Lesson links
+
+A lesson's video and file links are optional. An empty string means no link, and clears a stored one on update; removing a video link also removes its video details. A field left out of an update is unchanged. Other values must be `http` or `https` URLs. A text lesson left with neither content nor a video link is pending again.
+
+- Enforced in: `optionalLinkUrl` in `lib/validation/commonSchemas.ts`, and the lesson routes under `app/api/courses/[id]/modules/[moduleId]/lessons/`.
+- Tested in: `__tests__/integration/courses/lessonLinks.test.ts` ("saves an ordinary text edit that sends empty link fields", "leaves omitted links unchanged", "clears links and video details sent as %p").
+
 ## How a course is created
 
 The syllabus job writes modules, lessons and module tests first, fills video lessons, and inserts the course last. Until then nothing is visible. A retry of the same job returns the course it already created, even if that course is in the trash. New courses are restricted, and the requester is instructor and owner.

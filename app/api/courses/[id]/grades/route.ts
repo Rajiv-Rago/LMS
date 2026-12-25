@@ -6,6 +6,7 @@ import { getCoursePermissions, canReadCourseAssignments } from "@/lib/auth/cours
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import { displayedGrade, finalizeExpiredQuiz } from "@/lib/utils/quizGrader";
 import { captureException } from "@/lib/logger";
+import { publishedForLearnersFilter } from "@/lib/utils/quizAvailability";
 
 export async function GET(
   request: NextRequest,
@@ -38,7 +39,7 @@ export async function GET(
 
     const assignments = await Assignment.find({
       course: id,
-      isPublished: true,
+      ...publishedForLearnersFilter(),
     }).sort({ dueDate: 1 });
 
     const submissions = await Submission.find({

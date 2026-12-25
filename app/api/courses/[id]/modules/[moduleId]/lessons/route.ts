@@ -7,7 +7,7 @@ import { getCoursePermissions } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import { captureException } from "@/lib/logger";
 import * as cache from "@/lib/cache";
-import { httpUrl } from "@/lib/validation/commonSchemas";
+import { optionalLinkUrl } from "@/lib/validation/commonSchemas";
 import { NON_EDITOR_LESSON_SELECT } from "../../lessonVisibility";
 import { applyEffectiveLessonStatus } from "@/lib/utils/lessonGeneration";
 
@@ -15,8 +15,8 @@ const createLessonSchema = z.object({
   title: z.string().min(1).max(200),
   contentType: z.enum(["text", "video", "file"]).optional(),
   content: z.string().optional(),
-  videoUrl: httpUrl.optional(),
-  fileUrl: httpUrl.optional(),
+  videoUrl: optionalLinkUrl,
+  fileUrl: optionalLinkUrl,
   duration: z.number().min(0).optional(),
   order: z.number().min(0).optional(),
   isPublished: z.boolean().optional(),
@@ -140,6 +140,8 @@ export async function POST(
 
     const lesson = await Lesson.create({
       ...validation.data,
+      videoUrl: validation.data.videoUrl ?? undefined,
+      fileUrl: validation.data.fileUrl ?? undefined,
       module: moduleId,
       order,
     });

@@ -6,6 +6,7 @@ import { authenticate, requireCsrf } from "@/lib/auth";
 import { getCoursePermissions, canReadCourseAssignments } from "@/lib/auth/coursePermissions";
 import { validateObjectId } from "@/lib/utils/validateObjectId";
 import { captureException } from "@/lib/logger";
+import { EMPTY_QUIZ_PUBLISH_ERROR, isEmptyQuiz, publishedForLearnersFilter } from "@/lib/utils/quizAvailability";
 import { parsePagination, paginationMeta } from "@/lib/utils/pagination";
 
 const quizQuestionSchema = z.object({
@@ -75,10 +76,10 @@ export async function GET(
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
-    const assignmentQuery: Record<string, unknown> = { course: id };
-    if (!perms.canEdit) {
-      assignmentQuery.isPublished = true;
-    }
+    const assignmentQuery = {
+      course: id,
+      ...(perms.canEdit ? {} : publishedForLearnersFilter()),
+    };
 
     const { page, limit, skip } = parsePagination(request);
 
@@ -160,6 +161,10 @@ export async function POST(
       if (!targetModule) {
         return NextResponse.json({ error: "Module not found" }, { status: 404 });
       }
+    }
+
+    if (assignmentData.isPublished && isEmptyQuiz(assignmentData)) {
+      return NextResponse.json({ error: EMPTY_QUIZ_PUBLISH_ERROR }, { status: 400 });
     }
 
     const assignment = await Assignment.create({

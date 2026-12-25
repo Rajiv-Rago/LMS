@@ -80,3 +80,6 @@ export type { IRateLimit } from "./RateLimit";
 
 export { default as Report } from "./Report";
 export type { IReport, ReportReason, ReportStatus } from "./Report";
+
+export { default as LessonProgress } from "./LessonProgress";
+export type { ILessonProgress } from "./LessonProgress";

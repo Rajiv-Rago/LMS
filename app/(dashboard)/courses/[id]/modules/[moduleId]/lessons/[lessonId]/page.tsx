@@ -75,6 +75,7 @@ export default function LessonDetailPage({
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [saveError, setSaveError] = useState("");
   const [modules, setModules] = useState<ModuleData[]>([]);
   const [moduleNavOpen, setModuleNavOpen] = useState(false);
@@ -220,7 +221,8 @@ export default function LessonDetailPage({
   };
 
   const handleSave = async () => {
-    if (saving) return;
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     setSaveError("");
     try {
@@ -240,6 +242,7 @@ export default function LessonDetailPage({
         "Could not save lesson. Check your connection and try again."
       );
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -743,127 +746,132 @@ export default function LessonDetailPage({
           <div className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-800 p-4 sm:p-6">
             {editing && permissions?.canEdit ? (
               <div className="space-y-4">
-                <div>
-                  <label
-                    htmlFor="lesson-title"
-                    className="block text-sm font-medium text-zinc-700 dark:text-zinc-300"
-                  >
-                    Title
-                  </label>
-                  <input
-                    id="lesson-title"
-                    type="text"
-                    value={formData.title}
-                    onChange={(e) =>
-                      setFormData({ ...formData, title: e.target.value })
-                    }
-                    className="mt-1 block w-full rounded-md border border-zinc-300 dark:border-zinc-700 px-3 py-2 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white"
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="lesson-content-type"
-                    className="block text-sm font-medium text-zinc-700 dark:text-zinc-300"
-                  >
-                    Content Type
-                  </label>
-                  <select
-                    id="lesson-content-type"
-                    value={formData.contentType}
-                    onChange={(e) =>
-                      setFormData({
-                        ...formData,
-                        contentType: e.target.value as "text" | "video" | "file",
-                      })
-                    }
-                    className="mt-1 block w-full rounded-md border border-zinc-300 dark:border-zinc-700 px-3 py-2 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white"
-                  >
-                    <option value="text">Text</option>
-                    <option value="video">Video</option>
-                    <option value="file">File</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="lesson-content"
-                    className="block text-sm font-medium text-zinc-700 dark:text-zinc-300"
-                  >
-                    Content
-                  </label>
-                  <textarea
-                    id="lesson-content"
-                    rows={10}
-                    value={formData.content}
-                    onChange={(e) =>
-                      setFormData({ ...formData, content: e.target.value })
-                    }
-                    className="mt-1 block w-full rounded-md border border-zinc-300 dark:border-zinc-700 px-3 py-2 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white font-mono text-sm"
-                    placeholder="Enter lesson content (supports markdown)"
-                  />
-                </div>
-
-                {formData.contentType === "video" && (
+                <fieldset
+                  disabled={saving}
+                  className="space-y-4 disabled:opacity-70"
+                >
                   <div>
                     <label
-                      htmlFor="lesson-video-url"
+                      htmlFor="lesson-title"
                       className="block text-sm font-medium text-zinc-700 dark:text-zinc-300"
                     >
-                      Video URL
+                      Title
                     </label>
                     <input
-                      id="lesson-video-url"
-                      type="url"
-                      value={formData.videoUrl}
+                      id="lesson-title"
+                      type="text"
+                      value={formData.title}
                       onChange={(e) =>
-                        setFormData({ ...formData, videoUrl: e.target.value })
+                        setFormData({ ...formData, title: e.target.value })
                       }
                       className="mt-1 block w-full rounded-md border border-zinc-300 dark:border-zinc-700 px-3 py-2 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white"
-                      placeholder="https://youtube.com/watch?v=..."
                     />
                   </div>
-                )}
 
-                {formData.contentType === "file" && (
                   <div>
                     <label
-                      htmlFor="lesson-file-url"
+                      htmlFor="lesson-content-type"
                       className="block text-sm font-medium text-zinc-700 dark:text-zinc-300"
                     >
-                      File URL
+                      Content Type
                     </label>
-                    <input
-                      id="lesson-file-url"
-                      type="url"
-                      value={formData.fileUrl}
+                    <select
+                      id="lesson-content-type"
+                      value={formData.contentType}
                       onChange={(e) =>
-                        setFormData({ ...formData, fileUrl: e.target.value })
+                        setFormData({
+                          ...formData,
+                          contentType: e.target.value as "text" | "video" | "file",
+                        })
                       }
                       className="mt-1 block w-full rounded-md border border-zinc-300 dark:border-zinc-700 px-3 py-2 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white"
-                      placeholder="https://example.com/file.pdf"
+                    >
+                      <option value="text">Text</option>
+                      <option value="video">Video</option>
+                      <option value="file">File</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="lesson-content"
+                      className="block text-sm font-medium text-zinc-700 dark:text-zinc-300"
+                    >
+                      Content
+                    </label>
+                    <textarea
+                      id="lesson-content"
+                      rows={10}
+                      value={formData.content}
+                      onChange={(e) =>
+                        setFormData({ ...formData, content: e.target.value })
+                      }
+                      className="mt-1 block w-full rounded-md border border-zinc-300 dark:border-zinc-700 px-3 py-2 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white font-mono text-sm"
+                      placeholder="Enter lesson content (supports markdown)"
                     />
                   </div>
-                )}
 
-                <div>
-                  <label
-                    htmlFor="lesson-ai-context"
-                    className="block text-sm font-medium text-zinc-700 dark:text-zinc-300"
-                  >
-                    AI Context (for AI Tutor)
-                  </label>
-                  <textarea
-                    id="lesson-ai-context"
-                    rows={3}
-                    value={formData.aiContext}
-                    onChange={(e) =>
-                      setFormData({ ...formData, aiContext: e.target.value })
-                    }
-                    className="mt-1 block w-full rounded-md border border-zinc-300 dark:border-zinc-700 px-3 py-2 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white"
-                    placeholder="Additional context for the AI tutor about this lesson..."
-                  />
-                </div>
+                  {formData.contentType === "video" && (
+                    <div>
+                      <label
+                        htmlFor="lesson-video-url"
+                        className="block text-sm font-medium text-zinc-700 dark:text-zinc-300"
+                      >
+                        Video URL
+                      </label>
+                      <input
+                        id="lesson-video-url"
+                        type="url"
+                        value={formData.videoUrl}
+                        onChange={(e) =>
+                          setFormData({ ...formData, videoUrl: e.target.value })
+                        }
+                        className="mt-1 block w-full rounded-md border border-zinc-300 dark:border-zinc-700 px-3 py-2 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white"
+                        placeholder="https://youtube.com/watch?v=..."
+                      />
+                    </div>
+                  )}
+
+                  {formData.contentType === "file" && (
+                    <div>
+                      <label
+                        htmlFor="lesson-file-url"
+                        className="block text-sm font-medium text-zinc-700 dark:text-zinc-300"
+                      >
+                        File URL
+                      </label>
+                      <input
+                        id="lesson-file-url"
+                        type="url"
+                        value={formData.fileUrl}
+                        onChange={(e) =>
+                          setFormData({ ...formData, fileUrl: e.target.value })
+                        }
+                        className="mt-1 block w-full rounded-md border border-zinc-300 dark:border-zinc-700 px-3 py-2 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white"
+                        placeholder="https://example.com/file.pdf"
+                      />
+                    </div>
+                  )}
+
+                  <div>
+                    <label
+                      htmlFor="lesson-ai-context"
+                      className="block text-sm font-medium text-zinc-700 dark:text-zinc-300"
+                    >
+                      AI Context (for AI Tutor)
+                    </label>
+                    <textarea
+                      id="lesson-ai-context"
+                      rows={3}
+                      value={formData.aiContext}
+                      onChange={(e) =>
+                        setFormData({ ...formData, aiContext: e.target.value })
+                      }
+                      className="mt-1 block w-full rounded-md border border-zinc-300 dark:border-zinc-700 px-3 py-2 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white"
+                      placeholder="Additional context for the AI tutor about this lesson..."
+                    />
+                  </div>
+                </fieldset>
 
                 {saveError && (
                   <div
@@ -875,10 +883,20 @@ export default function LessonDetailPage({
                 )}
 
                 <div className="flex flex-col sm:flex-row gap-2">
-                  <Button onClick={handleSave} disabled={saving}>
+                  <Button
+                    type="button"
+                    onClick={handleSave}
+                    aria-disabled={saving}
+                    className={
+                      saving
+                        ? "opacity-50 cursor-not-allowed hover:bg-indigo-600"
+                        : undefined
+                    }
+                  >
                     {saving ? "Saving..." : "Save Changes"}
                   </Button>
                   <Button
+                    type="button"
                     variant="ghost"
                     disabled={saving}
                     onClick={() => {

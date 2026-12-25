@@ -424,4 +424,106 @@ describe("lesson actions and resource refresh", () => {
       })
     );
   });
+
+  it("resets form values from the current lesson when reopening the editor", async () => {
+    render(<LessonDetailPage params={params} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Lesson actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
+
+    fireEvent.change(screen.getByLabelText("Title"), {
+      target: { value: "Abandoned Title" },
+    });
+    fireEvent.change(screen.getByLabelText("Content"), {
+      target: { value: "Abandoned Content" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Lesson actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
+
+    expect(screen.getByLabelText("Title")).toHaveValue("Limits");
+    expect(screen.getByLabelText("Content")).toHaveValue("Original body");
+  });
+
+  it("clears a save error when Cancel is clicked and the editor is reopened", async () => {
+    const defaultFetch = global.fetch as jest.Mock;
+    const fallback = defaultFetch.getMockImplementation()!;
+    defaultFetch.mockImplementation(async (url, init) => {
+      if (init?.method === "PATCH") {
+        return jsonResponse({ error: "Save rejected" }, 400);
+      }
+      return fallback(url, init);
+    });
+
+    render(<LessonDetailPage params={params} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Lesson actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Save rejected");
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Lesson actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("disables fields, prevents double submit, and keeps focus on Save after a failure", async () => {
+    let resolvePatch!: (value: unknown) => void;
+    const defaultFetch = global.fetch as jest.Mock;
+    const fallback = defaultFetch.getMockImplementation()!;
+    defaultFetch.mockImplementation((url, init) => {
+      if (init?.method === "PATCH") {
+        return new Promise((resolve) => {
+          resolvePatch = resolve;
+        });
+      }
+      return fallback(url, init);
+    });
+
+    render(<LessonDetailPage params={params} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Lesson actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
+
+    const titleInput = screen.getByLabelText("Title");
+    const contentInput = screen.getByLabelText("Content");
+    const contentTypeSelect = screen.getByLabelText("Content Type");
+    const aiContextInput = screen.getByLabelText("AI Context (for AI Tutor)");
+    const saveButton = screen.getByRole("button", { name: "Save Changes" });
+
+    saveButton.focus();
+    expect(saveButton).toHaveFocus();
+
+    // Rapid double click should only send one PATCH
+    fireEvent.click(saveButton);
+    fireEvent.click(saveButton);
+
+    await waitFor(() => {
+      expect(saveButton).toHaveTextContent("Saving...");
+    });
+    expect(saveButton).toHaveAttribute("aria-disabled", "true");
+    expect(titleInput).toBeDisabled();
+    expect(contentInput).toBeDisabled();
+    expect(contentTypeSelect).toBeDisabled();
+    expect(aiContextInput).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+
+    // Clicking again while in flight still sends only one PATCH
+    fireEvent.click(saveButton);
+    const patchCalls = defaultFetch.mock.calls.filter(
+      ([, init]) => init?.method === "PATCH"
+    );
+    expect(patchCalls).toHaveLength(1);
+
+    resolvePatch(jsonResponse({ error: "Server busy" }, 503));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Server busy");
+    expect(saveButton).toHaveTextContent("Save Changes");
+    expect(saveButton).toHaveAttribute("aria-disabled", "false");
+    expect(saveButton).toHaveFocus();
+    expect(titleInput).toBeEnabled();
+    expect(contentInput).toBeEnabled();
+  });
 });
